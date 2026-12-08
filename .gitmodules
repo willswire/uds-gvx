@@ -1,0 +1,3 @@
+[submodule "upstream/uds-k3d"]
+	path = upstream/uds-k3d
+	url = https://github.com/defenseunicorns/uds-k3d.git

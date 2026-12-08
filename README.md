@@ -1,0 +1,78 @@
+# uds-gvx
+
+A local UDS development cluster with no VM and no Docker. It is the
+[uds-k3d](https://github.com/defenseunicorns/uds-k3d) package rebuilt on
+[gvx](https://github.com/gfire-sigs/gvx): k3s runs in a gvx sandbox (a gVisor
+derivative) instead of a k3d container. You need two CLIs, `zarf` and `rungvx`.
+
+Status: spike. Tested on Linux (gvx systrap backend) only. macOS (hvf) and
+Windows (whpx) are the reason this exists, but are untested.
+
+## Use
+
+```sh
+git submodule update --init
+zarf package create . --flavor amd64 --confirm      # or --flavor arm64
+zarf package deploy zarf-package-uds-gvx-*.tar.zst --confirm
+```
+
+The deploy destroys any cluster of the same name, starts a new one, adds it to
+your kubeconfig as `gvx-uds` and makes that the current context. Then it
+installs the uds-k3d dev stack: MetalLB, NGINX on host ports 80 and 443,
+CoreDNS rewrites for `*.uds.dev`, local-path RWX storage, MinIO.
+
+| Task | Command |
+| :--- | :--- |
+| Stop | `rungvx stop -n uds` |
+| Start again (after a stop or reboot) | `nohup sh ~/.uds-gvx/uds/start.sh > ~/.uds-gvx/uds/node.log 2>&1 &` |
+| Destroy | Redeploy the package, or `rungvx stop -n uds && rungvx volume rm uds-root uds-rancher` |
+| Validate | `tests/validate.sh` (needs `zarf` and `curl`) |
+
+Variables (`--set-variables KEY=value`): `CLUSTER_NAME`, `GVX` (the rungvx
+binary), `K3S_IMAGE`, `GVX_MEMORY`, `GVX_CPUS`, `API_PORT` (6550),
+`HTTP_PORT` (80), `HTTPS_PORT` (443), `K3S_EXTRA_ARGS`. The dev stack's own
+uds-k3d variables (`DOMAIN`, `COREDNS_OVERRIDES`, ...) work as they do there.
+
+## Design
+
+uds-gvx owns one thing: the cluster lifecycle. The `create-cluster` component
+writes `~/.uds-gvx/NAME/start.sh`, the single place that knows how to run k3s
+on gvx, and runs it. The dev stack is imported unchanged from uds-k3d (pinned
+as the `upstream/uds-k3d` submodule) with one values overlay, so uds-k3d
+fixes flow in by moving the pin.
+
+The k3s system images ship inside the package (about 190 MB), so the node never
+pulls them from Docker Hub.
+
+## What gvx needs, and why
+
+Each of these is in `start.sh`, and each was found by something breaking:
+
+| Setting | Without it |
+| :--- | :--- |
+| `-rootfs-volume` | The sandbox root is RAM-backed. CNI plugins installed into `/bin` (istio-cni) vanish on stop, and every pod fails to start afterwards. |
+| `-e IPTABLES_MODE=legacy` | gvx implements the legacy iptables interface, not nftables. |
+| `mount --make-rshared /` | There is no systemd to do it, and istio-cni refuses to run without a shared root mount. |
+| `--host-ca-certs` | Image pulls fail behind a TLS-inspecting proxy. |
+| `values/metallb-gvx.yaml` (`frrk8s.enabled: false`) | MetalLB's frr-k8s cannot bind the netlink multicast groups it needs on gvx. |
+
+## Known gaps
+
+- **Istio ambient (UDS Core's default) needs a patched gvx.** gvx v0.36, and
+  upstream gVisor, mishandle `-m owner` in `nat POSTROUTING` and drop
+  `--socket-exists`, so ambient's probe rule breaks every HTTP probe. A tested
+  patch and minimal repro are in `../gvx-owner-match-repro/`. Not yet re-tested
+  end to end with Istio.
+- **The CNI binary directory is `/bin`.** The uds-k3d k3s image configures
+  containerd with `bin_dirs = ["/bin"]`. UDS Core picks
+  `/var/lib/rancher/k3s/data/cni` for k3s nodes, so it should be deployed
+  with `CNI_BIN_DIR=/bin` (untested).
+- **Restarts are slow.** After a restart, a new pod takes 50 to 90 seconds to
+  run. Once, in an earlier run, a new pod failed with `StartError`. Not
+  diagnosed.
+- **The node runs in the foreground.** `rungvx run` has no detached mode, so
+  the package backgrounds `start.sh` itself. Nothing restarts the node after a
+  reboot.
+- **The actions are POSIX shell.** Windows needs PowerShell versions.
+- **Zarf schema.** This is a `v1alpha1` package with `yolo: true`, like
+  uds-k3d. Zarf 1.0 warns that both are deprecated.

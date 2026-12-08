@@ -1,0 +1,203 @@
+# uds-gvx: a local UDS development cluster with k3s running in a gvx sandbox.
+# No VM and no Docker: you need only the zarf and rungvx CLIs.
+#
+# Layout: uds-gvx owns the cluster lifecycle (the components below). The dev
+# stack is imported unchanged from uds-k3d, with one gvx values overlay.
+kind: ZarfPackageConfig
+metadata:
+  name: uds-gvx
+  description: UDS local dev cluster on gvx (k3s in a gVisor-derived sandbox, no VM)
+  version: 0.0.1
+  # Same model as uds-k3d: the package creates the cluster it deploys into.
+  yolo: true
+
+variables:
+  - name: CLUSTER_NAME
+    description: Name of the gvx sandbox, its volumes, and its kubeconfig context (gvx-NAME)
+    default: uds
+  - name: GVX
+    description: The rungvx binary to run
+    default: rungvx
+  - name: K3S_IMAGE
+    description: k3s image (uds-k3d's glibc build, so the dev stack sees the same node as on k3d)
+    default: ghcr.io/defenseunicorns/uds-k3d/k3s:v1.37.2-k3s1
+  - name: GVX_MEMORY
+    description: Memory for the sandbox
+    default: 12g
+  - name: GVX_CPUS
+    description: CPUs for the sandbox
+    default: "4"
+  - name: API_PORT
+    description: Host port for the Kubernetes API (on 127.0.0.1)
+    default: "6550"
+  - name: HTTP_PORT
+    description: Host port for HTTP ingress (on 127.0.0.1)
+    default: "80"
+  - name: HTTPS_PORT
+    description: Host port for HTTPS ingress (on 127.0.0.1)
+    default: "443"
+  - name: K3S_EXTRA_ARGS
+    description: Extra arguments for k3s server
+    default: ""
+
+components:
+  - name: destroy-cluster
+    required: true
+    description: Destroy any existing cluster of the same name first, like uds-k3d
+    actions:
+      onDeploy:
+        before:
+          - description: Destroy the cluster
+            cmd: |
+              NAME="${ZARF_VAR_CLUSTER_NAME}"
+              DIR="${HOME}/.uds-gvx/${NAME}"
+              if "${ZARF_VAR_GVX}" ping -n "${NAME}" >/dev/null 2>&1; then
+                "${ZARF_VAR_GVX}" stop -n "${NAME}" -t 30s >/dev/null 2>&1 || true
+                i=0
+                while "${ZARF_VAR_GVX}" ping -n "${NAME}" >/dev/null 2>&1; do
+                  i=$((i + 1)); [ "$i" -lt 30 ] || { echo "sandbox ${NAME} did not stop"; exit 1; }
+                  sleep 2
+                done
+              fi
+              "${ZARF_VAR_GVX}" volume rm "${NAME}-root" "${NAME}-rancher" >/dev/null 2>&1 || true
+              rm -rf "${DIR}"
+              for kind in context cluster user; do
+                ./zarf tools kubectl config "delete-${kind}" "gvx-${NAME}" >/dev/null 2>&1 || true
+              done
+              echo "cluster ${NAME}: gone"
+
+  - name: k3s-images-amd64
+    required: true
+    only:
+      # YOLO packages cannot select by cluster architecture: build with --flavor amd64.
+      flavor: amd64
+    description: k3s system images, so the node never pulls them from Docker Hub
+    files:
+      - source: https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s-airgap-images-amd64.tar.zst
+        shasum: 35a5af1e69b57b8b627a4f6b1c29ea104209b661067b8c97fd40dc3f860bfcd2
+        # Zarf does not template file targets, so this lands in the deploy
+        # directory; create-cluster moves it into the cluster's directory.
+        target: .uds-gvx-images/k3s-airgap-images.tar.zst
+
+  - name: k3s-images-arm64
+    required: true
+    only:
+      # YOLO packages cannot select by cluster architecture: build with --flavor arm64.
+      flavor: arm64
+    description: k3s system images, so the node never pulls them from Docker Hub
+    files:
+      - source: https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s-airgap-images-arm64.tar.zst
+        shasum: ca384f1a77aa83024bd82ad26fa4774971adb038e656a3b5b9af926be445a442
+        target: .uds-gvx-images/k3s-airgap-images.tar.zst
+
+  - name: create-cluster
+    required: true
+    description: Start k3s in a gvx sandbox and add it to your kubeconfig
+    actions:
+      onDeploy:
+        before:
+          - description: Check for rungvx
+            cmd: |
+              "${ZARF_VAR_GVX}" --version >/dev/null 2>&1 || {
+                echo "rungvx not found (GVX=${ZARF_VAR_GVX}). Install it from https://github.com/gfire-sigs/gvx/releases"
+                exit 1
+              }
+          - description: Write the node's start script
+            cmd: |
+              NAME="${ZARF_VAR_CLUSTER_NAME}"
+              DIR="${HOME}/.uds-gvx/${NAME}"
+              mkdir -p "${DIR}/images" "${DIR}/kube" "${DIR}/work"
+              mv .uds-gvx-images/k3s-airgap-images.tar.zst "${DIR}/images/" && rmdir .uds-gvx-images
+              # Everything gvx needs is here, in one place. Each line is a lesson:
+              #   -rootfs-volume   the root is RAM-backed otherwise, and CNI plugins
+              #                    installed to /bin (istio-cni) vanish on restart
+              #   IPTABLES_MODE    gvx implements the legacy iptables interface, not nft
+              #   --host-ca-certs  trust the host's CAs (corporate TLS proxies)
+              #   --make-rshared   no systemd: istio-cni needs / to be a shared mount
+              cat > "${DIR}/start.sh" <<EOF
+              #!/bin/sh
+              # Start the uds-gvx node "${NAME}". Written by the uds-gvx package.
+              # Run it again after stopping the node or rebooting the host:
+              #   nohup sh ${DIR}/start.sh > ${DIR}/node.log 2>&1 &
+              # Stop it with: ${ZARF_VAR_GVX} stop -n ${NAME}
+              cd "${DIR}/work" || exit 1
+              exec "${ZARF_VAR_GVX}" run \\
+                --name "${NAME}" --control \\
+                -m "${ZARF_VAR_GVX_MEMORY}" --cpus "${ZARF_VAR_GVX_CPUS}" \\
+                -e IPTABLES_MODE=legacy \\
+                --host-ca-certs \\
+                --hostname "${NAME}-server" \\
+                -p "127.0.0.1:${ZARF_VAR_API_PORT}:6443" \\
+                -p "127.0.0.1:${ZARF_VAR_HTTP_PORT}:80" \\
+                -p "127.0.0.1:${ZARF_VAR_HTTPS_PORT}:443" \\
+                -rootfs-volume "${NAME}-root" \\
+                -v "${NAME}-rancher:/var/lib/rancher" \\
+                --mount "type=bind,src=${DIR}/images,dst=/var/lib/rancher/k3s/agent/images,ro" \\
+                --mount "type=bind,src=${DIR}/kube,dst=/output" \\
+                --entrypoint /bin/sh \\
+                "${ZARF_VAR_K3S_IMAGE}" -c 'mount --make-rshared / && exec /bin/k3s server \\
+                  --disable=traefik,metrics-server,servicelb,local-storage,gateway-api-crd \\
+                  --kube-cloud-controller-manager-arg=requestheader-client-ca-file=/var/lib/rancher/k3s/server/tls/request-header-ca.crt \\
+                  --kube-cloud-controller-manager-arg=client-ca-file=/var/lib/rancher/k3s/server/tls/client-ca.crt \\
+                  --write-kubeconfig=/output/kubeconfig.yaml --write-kubeconfig-mode=600 \\
+                  ${ZARF_VAR_K3S_EXTRA_ARGS}'
+              EOF
+          - description: Start the node
+            cmd: |
+              DIR="${HOME}/.uds-gvx/${ZARF_VAR_CLUSTER_NAME}"
+              nohup sh "${DIR}/start.sh" > "${DIR}/node.log" 2>&1 < /dev/null &
+              echo "node starting; log: ${DIR}/node.log"
+          - description: Wait for the Kubernetes API
+            maxTotalSeconds: 300
+            cmd: |
+              NAME="${ZARF_VAR_CLUSTER_NAME}"
+              DIR="${HOME}/.uds-gvx/${NAME}"
+              i=0
+              until [ -s "${DIR}/kube/kubeconfig.yaml" ] &&
+                ./zarf tools kubectl --kubeconfig "${DIR}/kube/kubeconfig.yaml" --server "https://127.0.0.1:${ZARF_VAR_API_PORT}" get --raw /readyz >/dev/null 2>&1; do
+                i=$((i + 1))
+                if [ "$i" -gt 5 ] && ! "${ZARF_VAR_GVX}" ping -n "${NAME}" >/dev/null 2>&1; then
+                  echo "the node exited; last lines of ${DIR}/node.log:"; tail -20 "${DIR}/node.log"; exit 1
+                fi
+                sleep 2
+              done
+              echo "API ready after about $((i * 2))s"
+          - description: Add the cluster to your kubeconfig as gvx-NAME and make it current
+            cmd: |
+              NAME="${ZARF_VAR_CLUSTER_NAME}"
+              DIR="${HOME}/.uds-gvx/${NAME}"
+              KCFG="${KUBECONFIG%%:*}"; KCFG="${KCFG:-${HOME}/.kube/config}"
+              mkdir -p "$(dirname "${KCFG}")"; touch "${KCFG}"
+              sed -e "s#https://127.0.0.1:6443#https://127.0.0.1:${ZARF_VAR_API_PORT}#" \
+                  -e "s/: default\$/: gvx-${NAME}/" "${DIR}/kube/kubeconfig.yaml" > "${DIR}/kube/context.yaml"
+              # The new file comes first, so its entries win over stale ones.
+              KUBECONFIG="${DIR}/kube/context.yaml:${KCFG}" ./zarf tools kubectl config view --flatten > "${KCFG}.uds-gvx" &&
+                mv "${KCFG}.uds-gvx" "${KCFG}" && chmod 600 "${KCFG}"
+              ./zarf tools kubectl config use-context "gvx-${NAME}"
+        onSuccess:
+          - description: Wait for CoreDNS to be ready
+            wait:
+              cluster:
+                kind: Pod
+                condition: Ready
+                name: k8s-app=kube-dns
+                namespace: kube-system
+          - description: Print how to use the cluster
+            cmd: |
+              NAME="${ZARF_VAR_CLUSTER_NAME}"
+              DIR="${HOME}/.uds-gvx/${NAME}"
+              echo "kubectl context: gvx-${NAME}"
+              echo "Stop:    ${ZARF_VAR_GVX} stop -n ${NAME}"
+              echo "Start:   nohup sh ${DIR}/start.sh > ${DIR}/node.log 2>&1 &"
+              echo "Destroy: redeploy this package, or ${ZARF_VAR_GVX} stop -n ${NAME} && ${ZARF_VAR_GVX} volume rm ${NAME}-root ${NAME}-rancher"
+
+  - name: uds-dev-stack
+    required: true
+    description: uds-k3d's dev stack (MetalLB, NGINX, CoreDNS overrides, local-path RWX, MinIO, machine-id)
+    import:
+      path: upstream/uds-k3d
+      name: uds-dev-stack
+    charts:
+      - name: metallb
+        valuesFiles:
+          - values/metallb-gvx.yaml
