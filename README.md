@@ -60,15 +60,14 @@ Each of these is in `start.sh`, and each was found by something breaking:
 
 ## Known gaps
 
-- **Istio ambient (UDS Core's default) needs a patched gvx.** gvx v0.36, and
-  upstream gVisor, mishandle `-m owner` in `nat POSTROUTING` and drop
-  `--socket-exists`, so ambient's probe rule breaks every HTTP probe. A tested
-  patch and minimal repro are in `../gvx-owner-match-repro/`. Not yet re-tested
-  end to end with Istio.
-- **The CNI binary directory is `/bin`.** The uds-k3d k3s image configures
-  containerd with `bin_dirs = ["/bin"]`. UDS Core picks
-  `/var/lib/rancher/k3s/data/cni` for k3s nodes, so it should be deployed
-  with `CNI_BIN_DIR=/bin` (untested).
+- **Istio ambient (UDS Core's default) needs a patched gvx.** gvx v0.36 lacks
+  four things ambient relies on: the `owner` match in `POSTROUTING`, local
+  routes and `IP_TRANSPARENT`, `::1` on `lo`, and `SO_ORIGINAL_DST` on
+  dual-stack sockets. The patches in [`docs/patches/`](docs/patches/) fix
+  them; with them, UDS Core 1.18 Slim Dev deploys unmodified. The issues to
+  file upstream are in [`docs/issues/`](docs/issues/).
+- **k3s runs on embedded etcd, not SQLite.** See the `--cluster-init` row
+  above and [`docs/issues/07-k3s-sqlite-stalls-under-load.md`](docs/issues/07-k3s-sqlite-stalls-under-load.md).
 - **Restarts are slow.** After a restart, a new pod takes 50 to 90 seconds to
   run. Once, in an earlier run, a new pod failed with `StartError`. Not
   diagnosed.

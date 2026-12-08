@@ -1,0 +1,366 @@
+From d003097e1c76bae4964b31fcb7af165a5b4e8d99 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:20:15 +0000
+Subject: [PATCH 1/4] fix(netfilter): allow the owner match in POSTROUTING and
+ keep --socket-exists
+
+An owner rule evaluated outside OUTPUT returned hotdrop, so every packet
+that reached an owner rule in nat POSTROUTING was dropped, even when the
+rule had no target or could never match. Linux registers xt_owner for
+LOCAL_OUT and POST_ROUTING and never drops at match time; in POSTROUTING
+a forwarded packet simply has no owning socket. istio-cni installs such a
+rule on every node, so every kubelet probe on the node failed.
+
+XT_OWNER_SOCKET (--socket-exists) was also discarded on unmarshal: the
+rule matched as a bare -m owner, lost its negation, was missing from
+iptables-save, and could not be deleted by its spec. Match it on whether
+the packet has an owner, and keep the bit so the rule round-trips.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
+---
+ .../socket/netfilter/owner_hooks_xplat.go     |  45 +++++
+ pkg/sentry/socket/netfilter/owner_matcher.go  |   8 +-
+ .../socket/netfilter/owner_matcher_v1.go      |  29 +++-
+ .../netfilter/owner_matcher_xplat_test.go     | 156 ++++++++++++++++++
+ pkg/sentry/socket/netfilter/savable_xplat.go  |   6 +
+ 5 files changed, 238 insertions(+), 6 deletions(-)
+ create mode 100644 pkg/sentry/socket/netfilter/owner_hooks_xplat.go
+ create mode 100644 pkg/sentry/socket/netfilter/owner_matcher_xplat_test.go
+
+diff --git a/pkg/sentry/socket/netfilter/owner_hooks_xplat.go b/pkg/sentry/socket/netfilter/owner_hooks_xplat.go
+new file mode 100644
+index 00000000..8ab3f10f
+--- /dev/null
++++ b/pkg/sentry/socket/netfilter/owner_hooks_xplat.go
+@@ -0,0 +1,45 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package netfilter
++
++import (
++	"z.gfire.dev/gvx/pkg/abi/linux"
++	"z.gfire.dev/gvx/pkg/syserr"
++)
++
++// ownerValidHooks are the hooks where Linux registers xt_owner
++// (net/netfilter/xt_owner.c): LOCAL_OUT and POST_ROUTING.
++const ownerValidHooks = 1<<linux.NF_INET_LOCAL_OUT | 1<<linux.NF_INET_POST_ROUTING
++
++// checkOwnerHooks rejects an owner rule that another hook can reach, as the
++// x_tables core does for a match with a hooks mask, instead of letting Match
++// see packets it cannot judge.
++func checkOwnerHooks(hookMask uint32) *syserr.Error {
++	if hookMask&^ownerValidHooks != 0 {
++		nflog("owner: match is only valid in OUTPUT and POSTROUTING, hook mask %#x", hookMask)
++		return syserr.ErrInvalidArgument
++	}
++	return nil
++}
++
++// checkHooks implements hookChecker.
++func (*OwnerMatcher) checkHooks(hookMask uint32) *syserr.Error {
++	return checkOwnerHooks(hookMask)
++}
++
++// checkHooks implements hookChecker.
++func (*OwnerMatcherV1) checkHooks(hookMask uint32) *syserr.Error {
++	return checkOwnerHooks(hookMask)
++}
+diff --git a/pkg/sentry/socket/netfilter/owner_matcher.go b/pkg/sentry/socket/netfilter/owner_matcher.go
+index 9df0714e..a2dee2c8 100644
+--- a/pkg/sentry/socket/netfilter/owner_matcher.go
++++ b/pkg/sentry/socket/netfilter/owner_matcher.go
+@@ -121,9 +121,11 @@ func (*OwnerMatcher) revision() uint8 {
+ 
+ // Match implements Matcher.Match.
+ func (om *OwnerMatcher) Match(hook stack.Hook, pkt *stack.PacketBuffer, _, _ string) (bool, bool) {
+-	// Support only for OUTPUT chain.
+-	if hook != stack.Output {
+-		return false, true
++	// Like Linux xt_owner, the match is valid in OUTPUT and POSTROUTING.
++	// checkHooks rejects rules that other hooks can reach, so this only
++	// guards against a missed check: it never drops the packet.
++	if hook != stack.Output && hook != stack.Postrouting {
++		return false, false
+ 	}
+ 
+ 	// If the packet has no owner, it cannot match any UID/GID directly, but
+diff --git a/pkg/sentry/socket/netfilter/owner_matcher_v1.go b/pkg/sentry/socket/netfilter/owner_matcher_v1.go
+index 772431c5..7d49e8ff 100644
+--- a/pkg/sentry/socket/netfilter/owner_matcher_v1.go
++++ b/pkg/sentry/socket/netfilter/owner_matcher_v1.go
+@@ -62,6 +62,12 @@ func (ownerMarshalerV1) marshal(mr matcher) []byte {
+ 	if matcher.invertGID {
+ 		ownerInfo.Invert |= linux.XT_OWNER_GID
+ 	}
++	if matcher.matchSocket {
++		ownerInfo.Match |= linux.XT_OWNER_SOCKET
++	}
++	if matcher.invertSocket {
++		ownerInfo.Invert |= linux.XT_OWNER_SOCKET
++	}
+ 	buf := marshal.Marshal(&ownerInfo)
+ 	return marshalEntryMatch(matcherNameOwner, buf)
+ }
+@@ -91,6 +97,9 @@ func (ownerMarshalerV1) unmarshal(mapper IDMapper, _ *stack.Stack, buf []byte, f
+ 		matchGID:  matchData.Match&linux.XT_OWNER_GID != 0,
+ 		invertUID: matchData.Invert&linux.XT_OWNER_UID != 0,
+ 		invertGID: matchData.Invert&linux.XT_OWNER_GID != 0,
++
++		matchSocket:  matchData.Match&linux.XT_OWNER_SOCKET != 0,
++		invertSocket: matchData.Invert&linux.XT_OWNER_SOCKET != 0,
+ 	}
+ 	return &owner, nil
+ }
+@@ -103,6 +112,10 @@ type OwnerMatcherV1 struct {
+ 	matchGID  bool
+ 	invertUID bool
+ 	invertGID bool
++
++	// matchSocket is --socket-exists: the packet has an owning socket.
++	matchSocket  bool
++	invertSocket bool
+ }
+ 
+ // name implements matcher.name.
+@@ -116,9 +129,11 @@ func (*OwnerMatcherV1) revision() uint8 {
+ 
+ // Match implements Matcher.Match.
+ func (om *OwnerMatcherV1) Match(hook stack.Hook, pkt *stack.PacketBuffer, _, _ string) (bool, bool) {
+-	// Support only for OUTPUT chain.
+-	if hook != stack.Output {
+-		return false, true
++	// Like Linux xt_owner, the match is valid in OUTPUT and POSTROUTING.
++	// checkHooks rejects rules that other hooks can reach, so this only
++	// guards against a missed check: it never drops the packet.
++	if hook != stack.Output && hook != stack.Postrouting {
++		return false, false
+ 	}
+ 
+ 	// If the packet has no owner, it cannot match any UID/GID directly, but
+@@ -127,6 +142,14 @@ func (om *OwnerMatcherV1) Match(hook stack.Hook, pkt *stack.PacketBuffer, _, _ s
+ 	// net/netfilter/xt_owner.c:owner_mt().
+ 	// See https://github.com/torvalds/linux/blob/master/net/netfilter/xt_owner.c
+ 
++	// Check for --socket-exists. A locally generated packet has an owner;
++	// a forwarded one does not.
++	if om.matchSocket {
++		if (pkt.Owner != nil) == om.invertSocket {
++			return false, false
++		}
++	}
++
+ 	// Check for UID match.
+ 	if om.matchUID {
+ 		var matches bool
+diff --git a/pkg/sentry/socket/netfilter/owner_matcher_xplat_test.go b/pkg/sentry/socket/netfilter/owner_matcher_xplat_test.go
+new file mode 100644
+index 00000000..19ea38aa
+--- /dev/null
++++ b/pkg/sentry/socket/netfilter/owner_matcher_xplat_test.go
+@@ -0,0 +1,156 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package netfilter
++
++import (
++	"testing"
++
++	"z.gfire.dev/gvx/pkg/abi/linux"
++	"z.gfire.dev/gvx/pkg/marshal"
++	"z.gfire.dev/gvx/pkg/sentry/kernel/auth"
++	"z.gfire.dev/gvx/pkg/tcpip/stack"
++)
++
++// identityMapper maps user IDs to the same kernel IDs.
++type identityMapper struct{}
++
++func (identityMapper) MapToKUID(uid auth.UID) auth.KUID { return auth.KUID(uid) }
++func (identityMapper) MapToKGID(gid auth.GID) auth.KGID { return auth.KGID(gid) }
++
++// fakeOwner is the owning socket of a locally generated packet.
++type fakeOwner struct{ uid, gid uint32 }
++
++func (o fakeOwner) KUID() uint32 { return o.uid }
++func (o fakeOwner) KGID() uint32 { return o.gid }
++
++// ownerPacket returns a packet with the given owner, or none for nil.
++func ownerPacket(t *testing.T, owner *fakeOwner) *stack.PacketBuffer {
++	t.Helper()
++	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{})
++	t.Cleanup(pkt.DecRef)
++	if owner != nil {
++		pkt.Owner = *owner
++	}
++	return pkt
++}
++
++// parseOwnerV1 parses an xt_owner_match_info as iptables sends it.
++func parseOwnerV1(t *testing.T, info linux.XTOwnerMatchInfo) *OwnerMatcherV1 {
++	t.Helper()
++	m, err := ownerMarshalerV1{}.unmarshal(identityMapper{}, nil, marshal.Marshal(&info), stack.EmptyFilter4())
++	if err != nil {
++		t.Fatalf("unmarshal(%+v): %v", info, err)
++	}
++	return m.(*OwnerMatcherV1)
++}
++
++// TestOwnerMatchNeverDrops checks that, like Linux xt_owner, an owner rule is
++// evaluated in POSTROUTING and never drops a packet, even one without an owner.
++func TestOwnerMatchNeverDrops(t *testing.T) {
++	matchers := map[string]stack.Matcher{
++		"revision 0": &OwnerMatcher{uid: 4242, matchUID: true},
++		"revision 1": &OwnerMatcherV1{uid: 4242, matchUID: true},
++	}
++	for name, m := range matchers {
++		for _, hook := range []stack.Hook{stack.Prerouting, stack.Input, stack.Forward, stack.Output, stack.Postrouting} {
++			for _, owner := range []*fakeOwner{nil, {uid: 0}} {
++				if _, hotdrop := m.Match(hook, ownerPacket(t, owner), "", ""); hotdrop {
++					t.Errorf("%s: Match(hook %v, owner %v) dropped the packet", name, hook, owner)
++				}
++			}
++		}
++	}
++
++	// The UID test runs in POSTROUTING as it does in OUTPUT.
++	m := &OwnerMatcherV1{uid: 1337, matchUID: true}
++	for _, hook := range []stack.Hook{stack.Output, stack.Postrouting} {
++		if got, _ := m.Match(hook, ownerPacket(t, &fakeOwner{uid: 1337}), "", ""); !got {
++			t.Errorf("Match(hook %v, uid 1337) = false, want true", hook)
++		}
++		if got, _ := m.Match(hook, ownerPacket(t, &fakeOwner{uid: 1}), "", ""); got {
++			t.Errorf("Match(hook %v, uid 1) = true, want false", hook)
++		}
++	}
++}
++
++// TestOwnerSocketExists follows owner_mt in net/netfilter/xt_owner.c.
++func TestOwnerSocketExists(t *testing.T) {
++	local := &fakeOwner{uid: 1337, gid: 1337}
++	tests := []struct {
++		name  string
++		info  linux.XTOwnerMatchInfo
++		owner *fakeOwner
++		want  bool
++	}{
++		{"--socket-exists, local packet", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET}, local, true},
++		{"--socket-exists, forwarded packet", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET}, nil, false},
++		{"! --socket-exists, local packet", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET, Invert: linux.XT_OWNER_SOCKET}, local, false},
++		{"! --socket-exists, forwarded packet", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET, Invert: linux.XT_OWNER_SOCKET}, nil, true},
++		{"--socket-exists --uid-owner 1337, local", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET | linux.XT_OWNER_UID, UIDMin: 1337, UIDMax: 1337}, local, true},
++		{"--socket-exists --uid-owner 4242, local", linux.XTOwnerMatchInfo{Match: linux.XT_OWNER_SOCKET | linux.XT_OWNER_UID, UIDMin: 4242, UIDMax: 4242}, local, false},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			m := parseOwnerV1(t, tc.info)
++			for _, hook := range []stack.Hook{stack.Output, stack.Postrouting} {
++				got, hotdrop := m.Match(hook, ownerPacket(t, tc.owner), "", "")
++				if got != tc.want || hotdrop {
++					t.Errorf("Match(hook %v) = (%v, %v), want (%v, false)", hook, got, hotdrop, tc.want)
++				}
++			}
++		})
++	}
++}
++
++// TestOwnerV1MarshalKeepsSocketExists checks that iptables-save and deleting a
++// rule by its spec see the --socket-exists flags that were set.
++func TestOwnerV1MarshalKeepsSocketExists(t *testing.T) {
++	for _, info := range []linux.XTOwnerMatchInfo{
++		{Match: linux.XT_OWNER_SOCKET},
++		{Match: linux.XT_OWNER_SOCKET, Invert: linux.XT_OWNER_SOCKET},
++		{Match: linux.XT_OWNER_SOCKET | linux.XT_OWNER_UID, UIDMin: 1337, UIDMax: 1337},
++	} {
++		entry := ownerMarshalerV1{}.marshal(parseOwnerV1(t, info))
++		var got linux.XTOwnerMatchInfo
++		got.UnmarshalUnsafe(entry[linux.SizeOfXTEntryMatch:])
++		if got.Match != info.Match || got.Invert != info.Invert {
++			t.Errorf("marshal(%+v) gave Match %#x Invert %#x, want Match %#x Invert %#x", info, got.Match, got.Invert, info.Match, info.Invert)
++		}
++	}
++}
++
++func TestOwnerHookCheck(t *testing.T) {
++	tests := []struct {
++		name  string
++		hooks uint32
++		ok    bool
++	}{
++		{"OUTPUT", 1 << linux.NF_INET_LOCAL_OUT, true},
++		{"POSTROUTING", 1 << linux.NF_INET_POST_ROUTING, true},
++		{"OUTPUT and POSTROUTING", 1<<linux.NF_INET_LOCAL_OUT | 1<<linux.NF_INET_POST_ROUTING, true},
++		{"unreachable rule", 0, true},
++		{"PREROUTING", 1 << linux.NF_INET_PRE_ROUTING, false},
++		{"INPUT", 1 << linux.NF_INET_LOCAL_IN, false},
++		{"FORWARD", 1 << linux.NF_INET_FORWARD, false},
++		{"OUTPUT and FORWARD", 1<<linux.NF_INET_LOCAL_OUT | 1<<linux.NF_INET_FORWARD, false},
++	}
++	for _, tc := range tests {
++		for name, m := range map[string]hookChecker{"revision 0": &OwnerMatcher{}, "revision 1": &OwnerMatcherV1{}} {
++			if err := m.checkHooks(tc.hooks); (err == nil) != tc.ok {
++				t.Errorf("%s: checkHooks(%s) = %v, want ok=%v", name, tc.name, err, tc.ok)
++			}
++		}
++	}
++}
+diff --git a/pkg/sentry/socket/netfilter/savable_xplat.go b/pkg/sentry/socket/netfilter/savable_xplat.go
+index 0ff3f178..b31470ac 100644
+--- a/pkg/sentry/socket/netfilter/savable_xplat.go
++++ b/pkg/sentry/socket/netfilter/savable_xplat.go
+@@ -267,6 +267,8 @@ func (om *OwnerMatcherV1) StateFields() []string {
+ 		"matchGID",
+ 		"invertUID",
+ 		"invertGID",
++		"matchSocket",
++		"invertSocket",
+ 	}
+ }
+ 
+@@ -281,6 +283,8 @@ func (om *OwnerMatcherV1) StateSave(stateSinkObject state.Sink) {
+ 	stateSinkObject.SaveBool(3, &om.matchGID)
+ 	stateSinkObject.SaveBool(4, &om.invertUID)
+ 	stateSinkObject.SaveBool(5, &om.invertGID)
++	stateSinkObject.SaveBool(6, &om.matchSocket)
++	stateSinkObject.SaveBool(7, &om.invertSocket)
+ }
+ 
+ func (om *OwnerMatcherV1) afterLoad(context.Context) {}
+@@ -293,6 +297,8 @@ func (om *OwnerMatcherV1) StateLoad(ctx context.Context, stateSourceObject state
+ 	stateSourceObject.LoadBool(3, &om.matchGID)
+ 	stateSourceObject.LoadBool(4, &om.invertUID)
+ 	stateSourceObject.LoadBool(5, &om.invertGID)
++	stateSourceObject.LoadBool(6, &om.matchSocket)
++	stateSourceObject.LoadBool(7, &om.invertSocket)
+ }
+ 
+ func (st *snatTarget) StateTypeName() string {
+
+base-commit: e23d2463326d203f7205d9e81643f394bc591f64
+-- 
+2.43.0
+
