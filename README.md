@@ -54,6 +54,8 @@ Each of these is in `start.sh`, and each was found by something breaking:
 | `-e IPTABLES_MODE=legacy` | gvx implements the legacy iptables interface, not nftables. |
 | `mount --make-rshared /` | There is no systemd to do it, and istio-cni refuses to run without a shared root mount. |
 | `--host-ca-certs` | Image pulls fail behind a TLS-inspecting proxy. |
+| `data/cni` links | rungvx does not copy the image's `/var/lib/rancher/k3s/data/cni` into the new volume, as Docker does, so k3s uses `/bin` as its CNI directory and istio-cni, which UDS Core installs to `data/cni`, is never found. |
+| `k3s server --cluster-init` | Under UDS Core's load, k3s's default SQLite datastore stalls for about 30 s a query in gvx, and its first compaction overruns a fixed 5 s timeout, which k3s treats as fatal. Embedded etcd avoids kine. The cause in gvx is still open. |
 | `values/metallb-gvx.yaml` (`frrk8s.enabled: false`) | MetalLB's frr-k8s cannot bind the netlink multicast groups it needs on gvx. |
 
 ## Known gaps
