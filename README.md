@@ -28,6 +28,25 @@ CoreDNS rewrites for `*.uds.dev`, local-path RWX storage, MinIO.
 | Destroy | Redeploy the package, or `rungvx stop -n uds && rungvx volume rm uds-root uds-rancher` |
 | Validate | `tests/validate.sh` (needs `zarf` and `curl`) |
 
+### UDS Core
+
+[`bundles/core-slim-dev`](bundles/core-slim-dev/uds-bundle.yaml) is UDS
+Core's own slim-dev bundle (1.18) with uds-k3d replaced by this package. Its
+Istio ambient mode needs a patched `rungvx` for now; see
+[`build/gvx-ambient`](build/gvx-ambient/README.md). You also need the `uds`
+CLI. On an Apple Silicon Mac:
+
+```sh
+build/gvx-ambient/build-rungvx.sh ~/.local/bin/rungvx   # must come first on PATH
+git submodule update --init
+zarf package create . --flavor arm64 --confirm
+uds create bundles/core-slim-dev -a arm64 --confirm
+uds deploy bundles/core-slim-dev/uds-bundle-gvx-core-slim-dev-arm64-*.tar.zst --confirm
+```
+
+On Linux `amd64`, use `--flavor amd64`, `-a amd64` and the bundle's
+`0.0.1-amd64` ref.
+
 Variables (`--set-variables KEY=value`): `CLUSTER_NAME`, `GVX` (the rungvx
 binary), `K3S_IMAGE`, `GVX_MEMORY`, `GVX_CPUS`, `API_PORT` (6550),
 `HTTP_PORT` (80), `HTTPS_PORT` (443), `K3S_EXTRA_ARGS`. The dev stack's own
