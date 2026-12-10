@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:59:16 +0000
+Subject: [PATCH] tcp: Answer SO_ORIGINAL_DST on dual-stack sockets
+
+getsockopt(SOL_IP, SO_ORIGINAL_DST) on a TCP connection that a
+dual-stack listener ([::]) accepted from an IPv4 client failed with
+ENOENT. The endpoint looked the connection up in conntrack with its
+own network protocol, IPv6, while the connection is IPv4.
+
+Istio's ztunnel listens on [::]:15001 for the connections that nat
+OUTPUT redirects to it and reads SO_ORIGINAL_DST to learn where they
+were going, so every outbound connection from an ambient pod failed.
+
+The endpoint now uses the protocol it is actually using when only one
+is in effect, as an accepted endpoint has.
+
+Tests: TestRedirectedConnectionOriginalDst, with an IPv4 and a
+dual-stack listener; the dual-stack case fails without this change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
+---
+ pkg/tcpip/tests/integration/iptables_test.go | 118 +++++++++++++++++++
+ pkg/tcpip/transport/tcp/endpoint.go          |   8 +-
+ 2 files changed, 125 insertions(+), 1 deletion(-)
+
+diff --git a/pkg/tcpip/tests/integration/iptables_test.go b/pkg/tcpip/tests/integration/iptables_test.go
+index ffc0a23..392cdf3 100644
+--- a/pkg/tcpip/tests/integration/iptables_test.go
++++ b/pkg/tcpip/tests/integration/iptables_test.go
+@@ -4572,3 +4572,121 @@ func TestLoopedPacketKeepsItsConnection(t *testing.T) {
+ 		t.Errorf("got client.GetRemoteAddress() = %+v, want %+v", got, want)
+ 	}
+ }
++
++// TestRedirectedConnectionOriginalDst checks that a TCP connection that nat
++// OUTPUT redirects to a listener reports its original destination through
++// OriginalDestinationOption (SO_ORIGINAL_DST), also when an IPv4 connection
++// arrives on a dual-stack IPv6 listener, as for Istio ambient's ztunnel.
++func TestRedirectedConnectionOriginalDst(t *testing.T) {
++	const (
++		loopbackNICID = 1
++		ethNICID      = 2
++		servicePort   = 443
++		listenerPort  = 15001
++	)
++	serviceAddr := netip.AddrFrom4([4]byte{10, 43, 0, 1})
++
++	tests := []struct {
++		name     string
++		netProto tcpip.NetworkProtocolNumber
++	}{
++		{name: "IPv4 listener", netProto: ipv4.ProtocolNumber},
++		{name: "dual-stack listener", netProto: ipv6.ProtocolNumber},
++	}
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			s := stack.New(stack.Options{
++				NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
++				TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
++				HandleLocal:        true,
++			})
++			defer s.Destroy()
++			if err := s.CreateNIC(loopbackNICID, loopback.New()); err != nil {
++				t.Fatalf("CreateNIC(%d, _): %s", loopbackNICID, err)
++			}
++			if err := s.CreateNIC(ethNICID, channel.New(1, header.IPv4MinimumMTU, "")); err != nil {
++				t.Fatalf("CreateNIC(%d, _): %s", ethNICID, err)
++			}
++			for _, a := range []struct {
++				nicID tcpip.NICID
++				addr  netip.Prefix
++			}{
++				{loopbackNICID, netip.PrefixFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 8)},
++				{ethNICID, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, 0, 1}), 24)},
++			} {
++				protocolAddr := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: a.addr}
++				if err := s.AddProtocolAddress(a.nicID, protocolAddr, stack.AddressProperties{}); err != nil {
++					t.Fatalf("AddProtocolAddress(%d, %+v, {}): %s", a.nicID, protocolAddr, err)
++				}
++			}
++			s.SetRouteTable([]tcpip.Route{
++				{Destination: header.IPv4LoopbackSubnet, NIC: loopbackNICID},
++				{Destination: header.IPv4EmptySubnet, NIC: ethNICID},
++			})
++			setupNAT(t, s, ipv4.ProtocolNumber, stack.Output, stack.IPHeaderFilter{
++				Protocol:      tcp.ProtocolNumber,
++				CheckProtocol: true,
++				Dst:           serviceAddr,
++				DstMask:       netip.AddrFrom4([4]byte{255, 255, 255, 255}),
++			}, &stack.RedirectTarget{NetworkProtocol: ipv4.ProtocolNumber, Port: listenerPort})
++
++			var lwq waiter.Queue
++			lwe, lch := waiter.NewChannelEntry(waiter.ReadableEvents)
++			lwq.EventRegister(&lwe)
++			defer lwq.EventUnregister(&lwe)
++			listener, err := s.NewEndpoint(tcp.ProtocolNumber, test.netProto, &lwq)
++			if err != nil {
++				t.Fatalf("NewEndpoint(%d, %d, _): %s", tcp.ProtocolNumber, test.netProto, err)
++			}
++			defer listener.Close()
++			if err := listener.Bind(tcpip.FullAddress{Port: listenerPort}); err != nil {
++				t.Fatalf("listener.Bind(_): %s", err)
++			}
++			if err := listener.Listen(1); err != nil {
++				t.Fatalf("listener.Listen(1): %s", err)
++			}
++
++			var cwq waiter.Queue
++			cwe, cch := waiter.NewChannelEntry(waiter.WritableEvents)
++			cwq.EventRegister(&cwe)
++			defer cwq.EventUnregister(&cwe)
++			client, err := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, &cwq)
++			if err != nil {
++				t.Fatalf("NewEndpoint(%d, %d, _): %s", tcp.ProtocolNumber, ipv4.ProtocolNumber, err)
++			}
++			defer client.Close()
++			{
++				err := client.Connect(tcpip.FullAddress{Addr: serviceAddr, Port: servicePort})
++				if _, ok := err.(*tcpip.ErrConnectStarted); !ok {
++					t.Fatalf("client.Connect(_) = %v, want %s", err, &tcpip.ErrConnectStarted{})
++				}
++			}
++			select {
++			case <-cch:
++			case <-time.After(5 * time.Second):
++				t.Fatal("timed out waiting for the connection")
++			}
++			if err := client.LastError(); err != nil {
++				t.Fatalf("client.LastError(): %s", err)
++			}
++
++			accepted, _, err := listener.Accept(nil)
++			if _, ok := err.(*tcpip.ErrWouldBlock); ok {
++				<-lch
++				accepted, _, err = listener.Accept(nil)
++			}
++			if err != nil {
++				t.Fatalf("listener.Accept(nil): %s", err)
++			}
++			defer accepted.Close()
++
++			var got tcpip.OriginalDestinationOption
++			if err := accepted.GetSockOpt(&got); err != nil {
++				t.Fatalf("accepted.GetSockOpt(OriginalDestinationOption): %s", err)
++			}
++			if want := (tcpip.OriginalDestinationOption{Addr: serviceAddr, Port: servicePort}); got != want {
++				t.Errorf("got OriginalDestinationOption = %+v, want %+v", got, want)
++			}
++		})
++	}
++}
+diff --git a/pkg/tcpip/transport/tcp/endpoint.go b/pkg/tcpip/transport/tcp/endpoint.go
+index 06f5796..6bf7d08 100644
+--- a/pkg/tcpip/transport/tcp/endpoint.go
++++ b/pkg/tcpip/transport/tcp/endpoint.go
+@@ -2355,7 +2355,13 @@ func (e *Endpoint) GetSockOpt(opt tcpip.GettableSocketOption) tcpip.Error {
+ 	case *tcpip.OriginalDestinationOption:
+ 		e.LockUser()
+ 		ipt := e.stack.IPTables()
+-		addr, port, err := ipt.OriginalDst(e.TransportEndpointInfo.ID, e.NetProto, ProtocolNumber)
++		netProto := e.NetProto
++		if len(e.effectiveNetProtos) == 1 {
++			// Conntrack tracks an IPv4 connection on a dual-stack socket
++			// as IPv4, the protocol it uses.
++			netProto = e.effectiveNetProtos[0]
++		}
++		addr, port, err := ipt.OriginalDst(e.TransportEndpointInfo.ID, netProto, ProtocolNumber)
+ 		e.UnlockUser()
+ 		if err != nil {
+ 			return err
+-- 
+2.43.0
+

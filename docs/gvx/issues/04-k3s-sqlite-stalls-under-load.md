@@ -6,7 +6,7 @@ k3s with its default datastore (SQLite through kine) should keep answering queri
 
 ## Environment
 
-- Output of `rungvx version`: `rungvx v0.36.10002026113000`, commit `e23d2463326d203f7205d9e81643f394bc591f64` (2026-12-07), go1.27.4 linux/amd64. It was built with the patches from the Istio ambient issues; none of them touches storage.
+- Output of `rungvx version`: `rungvx v0.36.10002026113000`, commit `e23d2463326d203f7205d9e81643f394bc591f64` (2026-12-07), go1.27.4 linux/amd64. It was built with fixes for the Istio ambient issues (networking only; none touches storage).
 - Host OS and version: Ubuntu 24.04.5 LTS, Linux 6.18; 4 vCPUs, 15 GiB RAM
 - Host CPU architecture: `amd64`
 - Execution backend: `systrap`
