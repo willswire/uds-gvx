@@ -1,0 +1,252 @@
+From 07f6679a93e3eeda54d379f336c64fd757f2e9a9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 12:20:41 +0000
+Subject: [PATCH] fix(netbackend): give lo the IPv6 loopback address ::1
+
+The loopback NIC of the sandbox's network stack, and of every network
+namespace created in it, had 127.0.0.1/8 but not ::1/128, although the
+stack has IPv6. On Linux, lo gets ::1 when it comes up. Programs that bind
+[::1] failed with EADDRNOTAVAIL: Istio's ztunnel exits at startup when its
+admin server cannot bind [::1]:15000.
+
+Add ::1/128 and its route through the loopback NIC wherever 127.0.0.1/8 is
+added, when the stack has IPv6.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
+---
+ pkg/netbackend/loopback_ipv6_test.go | 80 ++++++++++++++++++++++++++++
+ pkg/netbackend/nat_forwarder.go      | 71 +++++++++++++-----------
+ pkg/netbackend/packet_link.go        |  5 +-
+ pkg/netbackend/wireguard_endpoint.go |  5 +-
+ 4 files changed, 121 insertions(+), 40 deletions(-)
+ create mode 100644 pkg/netbackend/loopback_ipv6_test.go
+
+diff --git a/pkg/netbackend/loopback_ipv6_test.go b/pkg/netbackend/loopback_ipv6_test.go
+new file mode 100644
+index 00000000..500320c8
+--- /dev/null
++++ b/pkg/netbackend/loopback_ipv6_test.go
+@@ -0,0 +1,80 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++
++package netbackend
++
++import (
++	"testing"
++
++	"z.gfire.dev/gvx/pkg/tcpip"
++	"z.gfire.dev/gvx/pkg/tcpip/header"
++	"z.gfire.dev/gvx/pkg/tcpip/network/ipv6"
++	"z.gfire.dev/gvx/pkg/tcpip/stack"
++	"z.gfire.dev/gvx/pkg/tcpip/transport/tcp"
++	"z.gfire.dev/gvx/pkg/waiter"
++)
++
++// lo has ::1/128 and its route, as on Linux, in the stack of a new network
++// namespace and in the root stack, and a server can listen on it at once.
++// The admin server of Istio's ztunnel binds "localhost" on 127.0.0.1 and ::1
++// in each pod and exits when either fails.
++func TestLoopbackHasIPv6Loopback(t *testing.T) {
++	ns, err := NewLoopbackStack(StackOptions{})
++	if err != nil {
++		t.Fatalf("NewLoopbackStack: %v", err)
++	}
++	defer ns.Close()
++	nat, fwd, err := NewNATStack(NATConfig{})
++	if err != nil {
++		t.Fatalf("NewNATStack: %v", err)
++	}
++	defer fwd.Close()
++	defer nat.Close()
++
++	for name, s := range map[string]*stack.Stack{"namespace": ns, "root": nat} {
++		t.Run(name, func(t *testing.T) {
++			var hasAddr bool
++			for _, a := range s.AllAddresses()[LoopbackNICID] {
++				if a.Protocol == ipv6.ProtocolNumber && a.AddressWithPrefix.Address == header.IPv6Loopback && a.AddressWithPrefix.PrefixLen == 128 {
++					hasAddr = true
++				}
++			}
++			if !hasAddr {
++				t.Errorf("lo addresses = %v, want ::1/128 among them", s.AllAddresses()[LoopbackNICID])
++			}
++			var hasRoute bool
++			for _, r := range s.GetRouteTable() {
++				if r.NIC == LoopbackNICID && r.Destination.ID() == header.IPv6Loopback && r.Destination.Prefix() == 128 {
++					hasRoute = true
++				}
++			}
++			if !hasRoute {
++				t.Errorf("route table = %v, want ::1/128 through lo", s.GetRouteTable())
++			}
++
++			ep, tcpErr := s.NewEndpoint(tcp.ProtocolNumber, ipv6.ProtocolNumber, new(waiter.Queue))
++			if tcpErr != nil {
++				t.Fatalf("NewEndpoint: %s", tcpErr)
++			}
++			defer ep.Close()
++			if tcpErr := ep.Bind(tcpip.FullAddress{Addr: header.IPv6Loopback, Port: 15000}); tcpErr != nil {
++				t.Fatalf("Bind([::1]:15000): %s", tcpErr)
++			}
++			if tcpErr := ep.Listen(1); tcpErr != nil {
++				t.Fatalf("Listen: %s", tcpErr)
++			}
++		})
++	}
++}
+diff --git a/pkg/netbackend/nat_forwarder.go b/pkg/netbackend/nat_forwarder.go
+index 86630960..5e1649f5 100644
+--- a/pkg/netbackend/nat_forwarder.go
++++ b/pkg/netbackend/nat_forwarder.go
+@@ -296,12 +296,7 @@ func NewLoopbackStack(opts StackOptions) (*stack.Stack, error) {
+ 		s.Close()
+ 		return nil, err
+ 	}
+-	s.SetRouteTable([]tcpip.Route{
+-		{
+-			Destination: header.IPv4LoopbackSubnet,
+-			NIC:         LoopbackNICID,
+-		},
+-	})
++	s.SetRouteTable(withLoopbackRoutes(s))
+ 	return s, nil
+ }
+ 
+@@ -316,12 +311,7 @@ func AttachRestoredLoopbackStack(restored *stack.Stack) error {
+ 	if err := configureLoopbackNIC(restored, LoopbackNICID); err != nil {
+ 		return err
+ 	}
+-	restored.SetRouteTable([]tcpip.Route{
+-		{
+-			Destination: header.IPv4LoopbackSubnet,
+-			NIC:         LoopbackNICID,
+-		},
+-	})
++	restored.SetRouteTable(withLoopbackRoutes(restored))
+ 	restored.Restore()
+ 	return nil
+ }
+@@ -431,19 +421,42 @@ func configureLoopbackNIC(s *stack.Stack, nicID tcpip.NICID) error {
+ 	if err := createNamedNIC(s, nicID, LoopbackNICName, loopback.New()); err != nil {
+ 		return err
+ 	}
+-	loAddr := tcpip.ProtocolAddress{
+-		Protocol: ipv4.ProtocolNumber,
+-		AddressWithPrefix: tcpip.AddressWithPrefix{
+-			Address:   tcpip.AddrFrom4([4]byte{127, 0, 0, 1}),
+-			PrefixLen: 8,
+-		},
+-	}
+-	if err := s.AddProtocolAddress(nicID, loAddr, stack.AddressProperties{}); err != nil {
+-		return fmt.Errorf("netbackend: add 127.0.0.1/8 to lo: %s", err)
++	for _, loAddr := range loopbackAddrs(s) {
++		if err := s.AddProtocolAddress(nicID, loAddr, stack.AddressProperties{}); err != nil {
++			return fmt.Errorf("netbackend: add %s to lo: %s", loAddr.AddressWithPrefix, err)
++		}
+ 	}
+ 	return nil
+ }
+ 
++// loopbackAddrs returns the addresses of lo: 127.0.0.1/8 and, in a stack with
++// IPv6, ::1/128, as Linux assigns them when lo comes up
++// (addrconf_init_auto_addrs). Programs bind "localhost" on both: the admin
++// server of Istio's ztunnel fails to start without ::1.
++func loopbackAddrs(s *stack.Stack) []tcpip.ProtocolAddress {
++	addrs := []tcpip.ProtocolAddress{{
++		Protocol:          ipv4.ProtocolNumber,
++		AddressWithPrefix: tcpip.AddressWithPrefix{Address: header.IPv4Loopback, PrefixLen: 8},
++	}}
++	if s.CheckNetworkProtocol(ipv6.ProtocolNumber) {
++		addrs = append(addrs, tcpip.ProtocolAddress{
++			Protocol:          ipv6.ProtocolNumber,
++			AddressWithPrefix: tcpip.AddressWithPrefix{Address: header.IPv6Loopback, PrefixLen: header.IPv6AddressSize * 8},
++		})
++	}
++	return addrs
++}
++
++// withLoopbackRoutes returns the routes of the loopback addresses of
++// loopbackAddrs through lo, followed by routes.
++func withLoopbackRoutes(s *stack.Stack, routes ...tcpip.Route) []tcpip.Route {
++	lo := make([]tcpip.Route, 0, 2+len(routes))
++	for _, a := range loopbackAddrs(s) {
++		lo = append(lo, tcpip.Route{Destination: a.AddressWithPrefix.Subnet(), NIC: LoopbackNICID})
++	}
++	return append(lo, routes...)
++}
++
+ func configureNATNIC(s *stack.Stack, nicID tcpip.NICID, ep, peer stack.LinkEndpoint, nf *NATForwarder) error {
+ 	linkEP := &natLinkEndpoint{
+ 		LinkEndpoint: ep,
+@@ -463,17 +476,11 @@ func configureNATNIC(s *stack.Stack, nicID tcpip.NICID, ep, peer stack.LinkEndpo
+ 	if err := s.AddProtocolAddress(nicID, ethAddr, stack.AddressProperties{}); err != nil {
+ 		return fmt.Errorf("netbackend: add 10.0.2.15/24 to eth0: %s", err)
+ 	}
+-	s.SetRouteTable([]tcpip.Route{
+-		{
+-			Destination: header.IPv4LoopbackSubnet,
+-			NIC:         LoopbackNICID,
+-		},
+-		{
+-			Destination: header.IPv4EmptySubnet,
+-			Gateway:     hostGatewayAddr,
+-			NIC:         nicID,
+-		},
+-	})
++	s.SetRouteTable(withLoopbackRoutes(s, tcpip.Route{
++		Destination: header.IPv4EmptySubnet,
++		Gateway:     hostGatewayAddr,
++		NIC:         nicID,
++	}))
+ 	return nil
+ }
+ 
+diff --git a/pkg/netbackend/packet_link.go b/pkg/netbackend/packet_link.go
+index bb6ed6b8..31bae8f7 100644
+--- a/pkg/netbackend/packet_link.go
++++ b/pkg/netbackend/packet_link.go
+@@ -229,10 +229,7 @@ func configurePacketLinkNIC(s *stack.Stack, chEP *channel.Endpoint, quiesced *at
+ 	if cfg.gatewayIPv4.IsValid() {
+ 		defaultRoute.Gateway = tcpip.AddrFrom4(cfg.gatewayIPv4.As4())
+ 	}
+-	s.SetRouteTable([]tcpip.Route{
+-		{Destination: header.IPv4LoopbackSubnet, NIC: LoopbackNICID},
+-		defaultRoute,
+-	})
++	s.SetRouteTable(withLoopbackRoutes(s, defaultRoute))
+ 	return nil
+ }
+ 
+diff --git a/pkg/netbackend/wireguard_endpoint.go b/pkg/netbackend/wireguard_endpoint.go
+index 61baf971..50865bff 100644
+--- a/pkg/netbackend/wireguard_endpoint.go
++++ b/pkg/netbackend/wireguard_endpoint.go
+@@ -604,10 +604,7 @@ func (w *WireGuardEndpoint) configureEth0Locked(s *stack.Stack) (*channelTUN, er
+ 	if err := s.AddProtocolAddress(Eth0NICID, v4, stack.AddressProperties{}); err != nil {
+ 		return fail(fmt.Errorf("netbackend: add WireGuard guest IPv4 address: %s", err))
+ 	}
+-	routes := []tcpip.Route{
+-		{Destination: header.IPv4LoopbackSubnet, NIC: LoopbackNICID},
+-		{Destination: header.IPv4EmptySubnet, NIC: Eth0NICID},
+-	}
++	routes := withLoopbackRoutes(s, tcpip.Route{Destination: header.IPv4EmptySubnet, NIC: Eth0NICID})
+ 	if w.cfg.GuestIPv6.IsValid() {
+ 		v6 := tcpip.ProtocolAddress{
+ 			Protocol: ipv6.ProtocolNumber,
+-- 
+2.43.0
+
