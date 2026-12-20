@@ -43,7 +43,7 @@ packages:
     repository: ghcr.io/zarf-dev/packages/init
     ref: v1.0.1
     keylessVerification:
-      certificateIdentityRegexp: ^https://github\.com/zarf-dev/zarf/\.github/workflows/publish-v1beta1-init-package\.yml@refs/tags/v1\.0\.1$
+      certificateIdentityRegexp: https://github.com/zarf-dev/zarf/.github/workflows/release.yml@refs/tags/v1.0.1
       certificateOIDCIssuer: https://token.actions.githubusercontent.com
 
   - name: core-base

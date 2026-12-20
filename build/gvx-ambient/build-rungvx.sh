@@ -23,7 +23,7 @@ trap 'rm -rf "$src"' EXIT
 git -C "$src" init -q
 git -C "$src" fetch -q --depth 1 https://github.com/gfire-sigs/gvx "$base"
 git -C "$src" checkout -q FETCH_HEAD
-git -C "$src" -c user.name=build -c user.email=build@localhost am -q "$here"/*.patch
+git -C "$src" -c user.name=build -c user.email=build@localhost -c commit.gpgsign=false am -q "$here"/*.patch
 
 "$src/scripts/repro-build.sh" "$out" ./cmd/rungvx
 

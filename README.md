@@ -12,7 +12,7 @@ Windows (whpx) are the reason this exists, but are untested.
 
 ```sh
 git submodule update --init
-zarf package create . --flavor amd64 --confirm      # or --flavor arm64
+zarf package create . --flavor arm64 --confirm
 zarf package deploy zarf-package-uds-gvx-*.tar.zst --confirm
 ```
 
@@ -41,15 +41,25 @@ build/gvx-ambient/build-rungvx.sh ~/.local/bin/rungvx   # must come first on PAT
 git submodule update --init
 zarf package create . --flavor arm64 --confirm
 uds create bundles/core-slim-dev -a arm64 --confirm
-uds deploy bundles/core-slim-dev/uds-bundle-gvx-core-slim-dev-arm64-*.tar.zst --confirm
+uds deploy bundles/core-slim-dev/uds-bundle-gvx-core-slim-dev-arm64-*.tar.zst --confirm \
+  --set INGRESS_ADDR=0.0.0.0
 ```
+
+macOS lets a non-root user bind ports below 1024 only on `0.0.0.0`, not on
+`127.0.0.1`, so ingress on 80 and 443 needs `INGRESS_ADDR=0.0.0.0`. That
+also exposes the gateways, Keycloak's admin console among them, on your LAN.
+To keep them on loopback, use `--set HTTP_PORT=8080 --set HTTPS_PORT=8443`
+instead and reach them at `https://...uds.dev:8443`.
 
 On Linux `amd64`, use `--flavor amd64`, `-a amd64` and the bundle's
 `0.0.1-amd64` ref.
 
-Variables (`--set-variables KEY=value`): `CLUSTER_NAME`, `GVX` (the rungvx
+Deploy-time variables (`uds deploy ... --set KEY=value`, or
+`zarf package deploy ... --set-variables KEY=value`; `create` takes none of
+them): `CLUSTER_NAME`, `GVX` (the rungvx
 binary), `K3S_IMAGE`, `GVX_MEMORY`, `GVX_CPUS`, `API_PORT` (6550),
-`HTTP_PORT` (80), `HTTPS_PORT` (443), `K3S_EXTRA_ARGS`. The dev stack's own
+`INGRESS_ADDR` (127.0.0.1), `HTTP_PORT` (80), `HTTPS_PORT` (443),
+`K3S_EXTRA_ARGS`. The dev stack's own
 uds-k3d variables (`DOMAIN`, `COREDNS_OVERRIDES`, ...) work as they do there.
 
 ## Design

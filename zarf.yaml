@@ -30,11 +30,17 @@ variables:
   - name: API_PORT
     description: Host port for the Kubernetes API (on 127.0.0.1)
     default: "6550"
+  - name: INGRESS_ADDR
+    description: >-
+      Host address for HTTP and HTTPS ingress. macOS lets a non-root user bind
+      ports below 1024 only on 0.0.0.0, so use 0.0.0.0 for ports 80 and 443
+      there (this exposes the gateways on your LAN)
+    default: 127.0.0.1
   - name: HTTP_PORT
-    description: Host port for HTTP ingress (on 127.0.0.1)
+    description: Host port for HTTP ingress (on INGRESS_ADDR)
     default: "80"
   - name: HTTPS_PORT
-    description: Host port for HTTPS ingress (on 127.0.0.1)
+    description: Host port for HTTPS ingress (on INGRESS_ADDR)
     default: "443"
   - name: K3S_EXTRA_ARGS
     description: Extra arguments for k3s server
@@ -138,8 +144,8 @@ components:
                 --host-ca-certs \\
                 --hostname "${NAME}-server" \\
                 -p "127.0.0.1:${ZARF_VAR_API_PORT}:6443" \\
-                -p "127.0.0.1:${ZARF_VAR_HTTP_PORT}:80" \\
-                -p "127.0.0.1:${ZARF_VAR_HTTPS_PORT}:443" \\
+                -p "${ZARF_VAR_INGRESS_ADDR}:${ZARF_VAR_HTTP_PORT}:80" \\
+                -p "${ZARF_VAR_INGRESS_ADDR}:${ZARF_VAR_HTTPS_PORT}:443" \\
                 -rootfs-volume "${NAME}-root" \\
                 -v "${NAME}-rancher:/var/lib/rancher" \\
                 --mount "type=bind,src=${DIR}/images,dst=/var/lib/rancher/k3s/agent/images,ro" \\
