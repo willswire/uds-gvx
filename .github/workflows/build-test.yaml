@@ -60,12 +60,9 @@ jobs:
           path: ./zarf-package-uds-gvx-*.tar.zst
           retention-days: 1
 
-  # Experimental: deploys with a patched rungvx that has only been tested
-  # on Linux with the earlier v0.36 patches. Make it required once it passes.
   test-clean-install:
     runs-on: ubuntu-latest
     needs: build-package
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -98,9 +95,11 @@ jobs:
         run: |
           uds run build-rungvx --no-progress
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/rungvx" info
 
       - name: Deploy the uds-gvx package
-        run: uds run deploy --set ARCH=amd64 --no-progress
+        # Runners have 2 or 4 CPUs, depending on the repository's visibility.
+        run: uds run deploy --set ARCH=amd64 --set GVX_CPUS="$(nproc)" --no-progress
 
       - name: Validate uds-gvx package
         run: uds run validate --no-progress

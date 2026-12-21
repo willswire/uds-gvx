@@ -39,4 +39,4 @@ These need no patch; `zarf.yaml` works around them:
 
 - After a node restart, new pods take 50 to 90 seconds to start, and UDS Core's pepr webhook has been seen not ready. Not yet diagnosed.
 - `rungvx run` has no detached mode, so the package backgrounds the node itself, and nothing restarts it after a reboot.
-- The package's actions are POSIX shell, so Windows (gvx's `whpx` backend) needs PowerShell versions.
+- The package's actions are POSIX shell, so Windows (gvx's `whpx` backend) needs PowerShell versions. See the README's [compatibility table](../README.md#compatibility).
