@@ -14,6 +14,14 @@ Each issue is written to gVisor's [bug report template](https://github.com/googl
 
 01 to 04 are what Istio ambient needs from gVisor. gvx also needs its own [01 and 02](../gvx/README.md). uds-gvx works around 05 by running MetalLB without frr-k8s.
 
+## Status
+
+As of 2026-12-19:
+
+- **01 is fixed.** Filed as [google/gvisor#18288](https://github.com/gvisor/gvisor/issues/18288) and fixed by [#18353](https://github.com/gvisor/gvisor/pull/18353), merged 2026-12-10. gvx has the fix since v0.41.10052026121400, which syncs gVisor `release-20261214.0`. Its patch here is kept for the record only.
+- **02, 03 and 04 are filed**, as [#18801](https://github.com/gvisor/gvisor/issues/18801), [#18802](https://github.com/gvisor/gvisor/issues/18802) and [#18803](https://github.com/gvisor/gvisor/issues/18803). Their fixes are open as [#18804](https://github.com/gvisor/gvisor/pull/18804), [#18805](https://github.com/gvisor/gvisor/pull/18805) and [#18806](https://github.com/gvisor/gvisor/pull/18806). Each applies alone to `master` at `f18b604f6`, and its new tests fail there without it. `build/gvx-ambient` carries them, ported to gvx v0.41.
+- **05 is not filed, and partly fixed in gvx only.** gvx added `RTNLGRP_IPV4_RULE` and `RTNLGRP_IPV6_RULE` (gfire-sigs/gvx#501) and a silent `RTNLGRP_NOTIFY` (#490). zebra's mask still fails in gvx, on `RTNLGRP_IPV4_MROUTE` (6) and `RTNLGRP_NEXTHOP` (32). gVisor master accepts none of the four.
+
 ## Applying the patches
 
 They are a `git format-patch` series against gVisor `master` at `1935177` (2026-12-07), and apply in order:

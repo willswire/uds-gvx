@@ -13,7 +13,7 @@ set -eu
 
 out=${1:?usage: build-rungvx.sh OUTPUT}
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-base=e23d2463326d203f7205d9e81643f394bc591f64 # v0.36.10002026113000
+base=755c432b8f5fd334e2a7b13c19ad9a9a17a149a7 # v0.41.10052026121400
 
 mkdir -p -- "$(dirname -- "$out")"
 out=$(CDPATH= cd -- "$(dirname -- "$out")" && pwd)/$(basename -- "$out")

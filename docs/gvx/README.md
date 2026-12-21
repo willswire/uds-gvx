@@ -13,6 +13,10 @@ Each issue is written to the [gvx issue templates](https://github.com/gfire-sigs
 
 Istio ambient needs 01 and 02 here, and [gVisor 01 to 04](../gvisor/README.md) once they reach gvx. With all six fixes, ported to gvx, UDS Core 1.18 Slim Dev (`core-base` and `core-identity-authorization`) deploys unmodified on uds-gvx. uds-gvx works around 03 with the `data/cni` links and 04 by running k3s on embedded etcd.
 
+## Status
+
+As of 2026-12-19, none are filed, and gvx v0.41.10052026121400 has none of them. The patches here are still against v0.36 and don't apply to v0.41 as they are: gvx's sync of gVisor made `tcpip.Address` an alias of `netip.Addr`, and `nat_forwarder.go` has changed. [`build/gvx-ambient`](../../build/gvx-ambient/README.md) has 01 and 02 ported to v0.41, combined with gVisor fixes. Rebase these onto gvx `main` before filing.
+
 ## Applying the patches
 
 They are a `git format-patch` series against gvx v0.36.10002026113000 (commit `e23d2463`). Each applies alone; together they apply in order:

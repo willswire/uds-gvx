@@ -156,11 +156,13 @@ Not used: the repro runs with `runsc do`, platform `systrap`.
 
 ### kubectl (if using Kubernetes)
 
-Not needed for the repro. We found this running k3s v1.37 with Istio ambient (UDS Core 1.18) in [gvx](https://github.com/gfire-sigs/gvx) v0.36, which embeds the gVisor Sentry and carries the same code.
+Not needed for the repro. We found this running k3s v1.37 with Istio ambient (UDS Core 1.18) in [gvx](https://github.com/gfire-sigs/gvx), which embeds the gVisor Sentry and carries the same code: v0.36 then, and still v0.41.10052026121400.
 
 ### repo state (if built from source)
 
-`go` branch at `31bd1e7` (2026-12-07). Its sources are the same as `master` at `1935177`, where the fix below applies.
+The repro outputs above are from the `go` branch at `31bd1e7` (2026-12-07), whose sources match `master` at `1935177`.
+
+Still present on `master` at `f18b604f6` (2026-12-19): the code is unchanged there, the fix applies to it, and `TestLoopbackPacketsTraversePrerouting` fails without the change (run with `go test` on the `go` branch at `8bdcedc`, which matches `f18b604f6`).
 
 ### runsc debug logs (if available)
 

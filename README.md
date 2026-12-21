@@ -89,15 +89,17 @@ Each of these is in `start.sh`, and each was found by something breaking:
 
 ## Known gaps
 
-- **Istio ambient (UDS Core's default) needs a patched gvx.** gvx v0.36
-  lacks six things ambient relies on. Four are in code gvx shares with
-  gVisor, so they are reported there, with fixes, in
+- **Istio ambient (UDS Core's default) needs a patched gvx.** Ambient relies
+  on six things gvx lacked; gvx v0.41 still lacks five. Four were in code gvx
+  shares with gVisor, so they are reported there, with fixes, in
   [`docs/gvisor/`](docs/gvisor/README.md): the `owner` match in
-  `POSTROUTING`, `IP_TRANSPARENT`, `PREROUTING` and the mark for packets
-  through `lo`, and `SO_ORIGINAL_DST` on dual-stack sockets. Two are gvx's
-  own, in [`docs/gvx/`](docs/gvx/README.md): routes of type `local`, and
-  `::1` on `lo`. With all six fixes, UDS Core 1.18 Slim Dev deploys
-  unmodified.
+  `POSTROUTING` (fixed in gVisor, and in gvx since v0.41.10052026121400),
+  `IP_TRANSPARENT`, `PREROUTING` and the mark for packets through `lo`, and
+  `SO_ORIGINAL_DST` on dual-stack sockets. Two are gvx's own, in
+  [`docs/gvx/`](docs/gvx/README.md): routes of type `local`, and `::1` on
+  `lo`. With the remaining five fixes,
+  [`build/gvx-ambient`](build/gvx-ambient/README.md), UDS Core 1.18 Slim Dev
+  deploys unmodified.
 - **k3s runs on embedded etcd, not SQLite.** See the `--cluster-init` row
   above and [`docs/gvx/issues/04-k3s-sqlite-stalls-under-load.md`](docs/gvx/issues/04-k3s-sqlite-stalls-under-load.md).
 - **Restarts are slow.** After a restart, a new pod takes 50 to 90 seconds to

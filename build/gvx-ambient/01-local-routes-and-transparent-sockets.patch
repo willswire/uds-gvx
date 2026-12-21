@@ -1,7 +1,7 @@
-From e5786b82ab6c9721148d85a3fe6bfac024fa920d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 8 Dec 2026 12:20:41 +0000
-Subject: [PATCH] feat(netstack): local routes and transparent sockets for
+Subject: [PATCH 1/3] feat(netstack): local routes and transparent sockets for
  Istio ambient
 
 Istio ambient's in-pod redirection needs four Linux behaviors that netstack
@@ -38,7 +38,7 @@ same as Linux 6.18.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
 ---
- .../netfilter/ambient_inbound_xplat_test.go   | 246 ++++++++++++++++++
+ .../netfilter/ambient_inbound_xplat_test.go   | 260 ++++++++++++++++++
  .../socket/netstack/local_route_xplat_test.go |  86 ++++++
  pkg/sentry/socket/netstack/netstack.go        |  14 +-
  pkg/sentry/socket/netstack/route_xplat.go     |  11 +-
@@ -51,10 +51,10 @@ Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
  .../network/ipv6/loopback_prerouting_xplat.go |  31 +++
  pkg/tcpip/route_xplat.go                      |   4 +
  pkg/tcpip/socketops.go                        |   6 +
- pkg/tcpip/socketops_transparent_xplat.go      |  30 +++
+ pkg/tcpip/socketops_transparent_xplat.go      |  30 ++
  pkg/tcpip/stack/iptables_loopback_xplat.go    |  49 ++++
  pkg/tcpip/stack/local_route_xplat.go          |  69 +++++
- pkg/tcpip/stack/local_route_xplat_test.go     | 104 ++++++++
+ pkg/tcpip/stack/local_route_xplat_test.go     | 104 +++++++
  pkg/tcpip/stack/nic.go                        |  15 +-
  pkg/tcpip/stack/route_xplat.go                |   9 +-
  pkg/tcpip/stack/stack.go                      |   3 +
@@ -63,8 +63,8 @@ Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
  .../transport/internal/network/endpoint.go    |   7 +-
  pkg/tcpip/transport/tcp/endpoint.go           |   4 +-
  .../transport/tcp/transparent_xplat_test.go   |  47 ++++
- .../transport/udp/transparent_xplat_test.go   |  58 +++++
- 26 files changed, 984 insertions(+), 32 deletions(-)
+ .../transport/udp/transparent_xplat_test.go   |  59 ++++
+ 26 files changed, 999 insertions(+), 32 deletions(-)
  create mode 100644 pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
  create mode 100644 pkg/sentry/socket/netstack/local_route_xplat_test.go
  create mode 100644 pkg/sentry/socket/netstack/transparent_xplat.go
@@ -80,10 +80,10 @@ Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
 
 diff --git a/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go b/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
 new file mode 100644
-index 00000000..3e98b656
+index 00000000..dd14fb0a
 --- /dev/null
 +++ b/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,260 @@
 +// Copyright 2026 The gVisor Authors.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -101,6 +101,7 @@ index 00000000..3e98b656
 +package netfilter
 +
 +import (
++	"net/netip"
 +	"testing"
 +	"time"
 +
@@ -160,15 +161,15 @@ index 00000000..3e98b656
 +		nic  tcpip.NICID
 +		addr tcpip.AddressWithPrefix
 +	}{
-+		{lo, tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{127, 0, 0, 1}), PrefixLen: 8}},
-+		{eth0, tcpip.AddressWithPrefix{Address: ambientPodIP, PrefixLen: 24}},
++		{lo, netip.PrefixFrom(tcpip.AddrFrom4([4]byte{127, 0, 0, 1}), 8)},
++		{eth0, netip.PrefixFrom(ambientPodIP, 24)},
 +	} {
 +		if err := s.AddProtocolAddress(a.nic, tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: a.addr}, stack.AddressProperties{}); err != nil {
 +			t.Fatalf("AddProtocolAddress %s: %v", a.addr, err)
 +		}
 +	}
-+	podSubnet := tcpip.AddressWithPrefix{Address: ambientPodIP, PrefixLen: 24}.Subnet()
-+	anySubnet := tcpip.AddressWithPrefix{Address: tcpip.AddrFrom4([4]byte{}), PrefixLen: 0}.Subnet()
++	podSubnet := netip.PrefixFrom(ambientPodIP, 24).Masked()
++	anySubnet := netip.PrefixFrom(tcpip.AddrFrom4([4]byte{}), 0).Masked()
 +	s.AddRoute(tcpip.Route{Destination: podSubnet, NIC: eth0})
 +	s.AddRoute(tcpip.Route{Destination: anySubnet, Gateway: tcpip.AddrFrom4([4]byte{10, 99, 0, 1}), NIC: eth0})
 +	if withLocalRoute {
@@ -213,6 +214,9 @@ index 00000000..3e98b656
 +	if err := l.Listen(1); err != nil {
 +		t.Fatalf("Listen: %s", err)
 +	}
++	le, lch := waiter.NewChannelEntry(waiter.ReadableEvents)
++	lwq.EventRegister(&le)
++	defer lwq.EventUnregister(&le)
 +
 +	zwq := new(waiter.Queue)
 +	z, err := s.NewEndpoint(tcp.ProtocolNumber, ipv4.ProtocolNumber, zwq)
@@ -241,9 +245,19 @@ index 00000000..3e98b656
 +			return err, tcpip.Address{}
 +		}
 +	}
++	// The listener may queue the connection after the connect completes.
 +	var peer tcpip.FullAddress
-+	if _, _, err := l.Accept(&peer); err != nil {
-+		return err, tcpip.Address{}
++	_, _, aerr := l.Accept(&peer)
++	if _, ok := aerr.(*tcpip.ErrWouldBlock); ok {
++		select {
++		case <-lch:
++		case <-time.After(3 * time.Second):
++			return &tcpip.ErrTimeout{}, tcpip.Address{}
++		}
++		_, _, aerr = l.Accept(&peer)
++	}
++	if aerr != nil {
++		return aerr, tcpip.Address{}
 +	}
 +	return nil, peer.Addr
 +}
@@ -423,10 +437,10 @@ index 00000000..30cc6238
 +	}
 +}
 diff --git a/pkg/sentry/socket/netstack/netstack.go b/pkg/sentry/socket/netstack/netstack.go
-index 4958c46a..f6add47c 100644
+index 5a1df413..ea764008 100644
 --- a/pkg/sentry/socket/netstack/netstack.go
 +++ b/pkg/sentry/socket/netstack/netstack.go
-@@ -1465,6 +1465,9 @@ func (s *sock) getSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, outPt
+@@ -1469,6 +1469,9 @@ func (s *sock) getSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, outPt
  	}
  
  	switch name {
@@ -436,7 +450,7 @@ index 4958c46a..f6add47c 100644
  	case linux.IPV6_CHECKSUM:
  		if outLen < sizeOfInt32 {
  			return nil, syserr.ErrInvalidArgument
-@@ -1809,6 +1812,9 @@ func (s *sock) getSockOptIP(t *kernel.Task, ep commonEndpoint, name int, outPtr
+@@ -1813,6 +1816,9 @@ func (s *sock) getSockOptIP(t *kernel.Task, ep commonEndpoint, name int, outPtr
  		v := primitive.Int32(boolToInt32(ep.SocketOptions().GetReceiveOriginalDstAddress()))
  		return &v, nil
  
@@ -446,7 +460,7 @@ index 4958c46a..f6add47c 100644
  	case linux.SO_ORIGINAL_DST:
  		if outLen < linux.SockAddrInetSize {
  			return nil, syserr.ErrInvalidArgument
-@@ -2487,6 +2493,9 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
+@@ -2491,6 +2497,9 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
  	}
  
  	switch name {
@@ -456,7 +470,7 @@ index 4958c46a..f6add47c 100644
  	case linux.IPV6_CHECKSUM:
  		if len(optVal) < sizeOfInt32 {
  			return syserr.ErrInvalidArgument
-@@ -2668,7 +2677,6 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
+@@ -2678,7 +2687,6 @@ func (s *sock) setSockOptIPv6(t *kernel.Task, ep commonEndpoint, name int, optVa
  		linux.IPV6_2292DSTOPTS,
  		linux.IPV6_FLOWINFO,
  		linux.IPV6_RECVPATHMTU,
@@ -464,7 +478,7 @@ index 4958c46a..f6add47c 100644
  		linux.IPV6_FREEBIND,
  		linux.IPV6_HOPOPTS,
  		linux.IPV6_RTHDRDSTOPTS,
-@@ -2910,6 +2918,9 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal
+@@ -2920,6 +2928,9 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal
  		ep.SocketOptions().SetHeaderIncluded(v != 0)
  		return nil
  
@@ -474,7 +488,7 @@ index 4958c46a..f6add47c 100644
  	case linux.IP_RECVORIGDSTADDR:
  		if len(optVal) == 0 {
  			return nil
-@@ -2966,7 +2977,6 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal
+@@ -2976,7 +2987,6 @@ func (s *sock) setSockOptIP(t *kernel.Task, ep commonEndpoint, name int, optVal
  		linux.IP_ROUTER_ALERT,
  		linux.IP_FREEBIND,
  		linux.IP_PASSSEC,
@@ -483,10 +497,10 @@ index 4958c46a..f6add47c 100644
  		linux.IP_NODEFRAG,
  		linux.IP_BIND_ADDRESS_NO_PORT,
 diff --git a/pkg/sentry/socket/netstack/route_xplat.go b/pkg/sentry/socket/netstack/route_xplat.go
-index 6f815661..39256d2c 100644
+index fe3dddda..84480302 100644
 --- a/pkg/sentry/socket/netstack/route_xplat.go
 +++ b/pkg/sentry/socket/netstack/route_xplat.go
-@@ -252,7 +252,16 @@ func (req *routeRequest) validateNewRoute(loopback tcpip.NICID) *syserr.Error {
+@@ -253,7 +253,16 @@ func (req *routeRequest) validateNewRoute(loopback tcpip.NICID) *syserr.Error {
  			rt.NIC = loopback
  		}
  		rt.Gateway = tcpip.Address{}
@@ -637,10 +651,10 @@ index 00000000..8e7a6675
 +	}
 +}
 diff --git a/pkg/tcpip/network/ipv4/ipv4.go b/pkg/tcpip/network/ipv4/ipv4.go
-index c49d7a3e..2803a477 100644
+index 3a36cf8e..6261647f 100644
 --- a/pkg/tcpip/network/ipv4/ipv4.go
 +++ b/pkg/tcpip/network/ipv4/ipv4.go
-@@ -595,6 +595,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
+@@ -596,6 +596,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
  func (e *endpoint) writePacket(r *stack.Route, pkt *stack.PacketBuffer) tcpip.Error {
  	netHeader := header.IPv4(pkt.NetworkHeader().Slice())
  	dstAddr := netHeader.DestinationAddress()
@@ -648,7 +662,7 @@ index c49d7a3e..2803a477 100644
  	stk := e.protocol.stack
  
  	// iptables filtering. All packets that reach here are locally generated.
-@@ -619,8 +620,11 @@ func (e *endpoint) writePacket(r *stack.Route, pkt *stack.PacketBuffer) tcpip.Er
+@@ -620,8 +621,11 @@ func (e *endpoint) writePacket(r *stack.Route, pkt *stack.PacketBuffer) tcpip.Er
  	// We should do this for every packet, rather than only DNATted packets, but
  	// removing this check short circuits broadcasts before they are sent out to
  	// other hosts.
@@ -662,16 +676,16 @@ index c49d7a3e..2803a477 100644
  			// Since we rewrote the packet but it is being routed back to us, we
  			// can safely assume the checksum is valid.
  			ep.handleLocalPacket(pkt, true /* canSkipRXChecksum */)
-@@ -630,7 +634,7 @@ func (e *endpoint) writePacket(r *stack.Route, pkt *stack.PacketBuffer) tcpip.Er
+@@ -631,7 +635,7 @@ func (e *endpoint) writePacket(r *stack.Route, pkt *stack.PacketBuffer) tcpip.Er
  		// Find a new route for the rewritten destination, like Linux
  		// ip_route_me_harder. As there, the packet's source address does not
  		// restrict the route and is left unchanged.
--		newRoute, err := stk.FindRoute(0 /* nic id */, tcpip.Address{} /* localAddr */, newDstAddr, header.IPv4ProtocolNumber, false /* multicastLoop */)
-+		newRoute, err := stk.FindRouteFlow(stack.RouteFlow{Mark: pkt.Mark}, 0 /* nic id */, tcpip.Address{} /* localAddr */, newDstAddr, header.IPv4ProtocolNumber, false /* multicastLoop */)
+-		newRoute, err := stk.FindRoute(0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, header.IPv4ProtocolNumber, false /* multicastLoop */)
++		newRoute, err := stk.FindRouteFlow(stack.RouteFlow{Mark: pkt.Mark}, 0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, header.IPv4ProtocolNumber, false /* multicastLoop */)
  		if err != nil {
  			e.stats.ip.OutgoingPacketErrors.Increment()
  			return err // Drop the packet
-@@ -1042,6 +1046,8 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
+@@ -1043,6 +1047,8 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
  			stats.InvalidSourceAddressesReceived.Increment()
  			return
  		}
@@ -680,8 +694,8 @@ index c49d7a3e..2803a477 100644
  	}
  	// CheckPrerouting can modify the backing storage of the packet, so refresh
  	// the header.
-@@ -1049,9 +1055,9 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
- 	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
+@@ -1050,9 +1056,9 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
+ 	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */, nil)
  }
  
 -// handleLocalPacket is like HandlePacket except it does not perform the
@@ -690,10 +704,10 @@ index c49d7a3e..2803a477 100644
 +// handleLocalPacket is like HandlePacket except it does not check for loopback
 +// traffic that originated from outside of the netstack (i.e. martian loopback
 +// packets).
- func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum bool) {
+ func (e *endpoint) handleLocalPacket(outPkt *stack.PacketBuffer, canSkipRXChecksum bool) {
  	stats := e.stats.ip
  	stats.PacketsReceived.Increment()
-@@ -1070,8 +1076,12 @@ func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum
+@@ -1071,8 +1077,12 @@ func (e *endpoint) handleLocalPacket(outPkt *stack.PacketBuffer, canSkipRXChecks
  		stats.MalformedPacketsReceived.Increment()
  		return
  	}
@@ -705,16 +719,16 @@ index c49d7a3e..2803a477 100644
 +	// The hooks can modify the backing storage of the packet.
 +	h := header.IPv4(pkt.NetworkHeader().Slice())
  
- 	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
- }
-@@ -1331,6 +1341,10 @@ func (e *endpoint) handleValidatedPacket(h header.IPv4, pkt *stack.PacketBuffer,
- 		e.deliverPacketLocally(h, pkt, inNICName)
+ 	var localUDPPortUnreachable *bool
+ 	if !outPkt.NetworkPacketInfo.IsForwardedPacket {
+@@ -1336,6 +1346,10 @@ func (e *endpoint) handleValidatedPacket(h header.IPv4, pkt *stack.PacketBuffer,
+ 		e.deliverPacketLocally(h, pkt, inNICName, localUDPPortUnreachable)
  	} else if owner := e.protocol.findEndpointWithAddress(dstAddr); owner != nil && owner.Enabled() {
- 		e.deliverForOtherNIC(owner, h, pkt)
+ 		e.deliverForOtherNIC(owner, h, pkt, localUDPPortUnreachable)
 +	} else if e.protocol.stack.IsLocalRouteDestination(stack.RouteFlow{Mark: pkt.Mark, InputNIC: e.nic.ID(), Source: srcAddr}, dstAddr, ProtocolNumber) {
 +		// A local route claims the destination for this host.
 +		pkt.NetworkPacketInfo.LocalAddressTemporary = true
-+		e.deliverPacketLocally(h, pkt, inNICName)
++		e.deliverPacketLocally(h, pkt, inNICName, localUDPPortUnreachable)
  	} else if e.Forwarding() {
  		e.handleForwardingError(e.forwardUnicastPacket(pkt))
  	} else {
@@ -756,10 +770,10 @@ index 00000000..5da7ba54
 +	return true
 +}
 diff --git a/pkg/tcpip/network/ipv6/ipv6.go b/pkg/tcpip/network/ipv6/ipv6.go
-index f8e41380..cd4bd3d9 100644
+index 675fe501..1fafb593 100644
 --- a/pkg/tcpip/network/ipv6/ipv6.go
 +++ b/pkg/tcpip/network/ipv6/ipv6.go
-@@ -923,6 +923,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
+@@ -915,6 +915,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
  	if err := addIPHeader(r.LocalAddress(), dstAddr, pkt, params, nil /* extensionHeaders */); err != nil {
  		return err
  	}
@@ -767,7 +781,7 @@ index f8e41380..cd4bd3d9 100644
  
  	stk := e.protocol.stack
  	// iptables filtering. All packets that reach here are locally generated.
-@@ -947,9 +948,12 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
+@@ -939,9 +940,12 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
  	// We should do this for every packet, rather than only DNATted packets, but
  	// removing this check short circuits broadcasts before they are sent out to
  	// other hosts.
@@ -782,16 +796,16 @@ index f8e41380..cd4bd3d9 100644
  			// Since we rewrote the packet but it is being routed back to us, we
  			// can safely assume the checksum is valid.
  			ep.handleLocalPacket(pkt, true /* canSkipRXChecksum */)
-@@ -959,7 +963,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
+@@ -951,7 +955,7 @@ func (e *endpoint) WritePacket(r *stack.Route, params stack.NetworkHeaderParams,
  		// Find a new route for the rewritten destination, like Linux
  		// ip6_route_me_harder. As there, the packet's source address does not
  		// restrict the route and is left unchanged.
--		newRoute, err := stk.FindRoute(0 /* nic id */, tcpip.Address{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
-+		newRoute, err := stk.FindRouteFlow(stack.RouteFlow{Mark: pkt.Mark}, 0 /* nic id */, tcpip.Address{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
+-		newRoute, err := stk.FindRoute(0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
++		newRoute, err := stk.FindRouteFlow(stack.RouteFlow{Mark: pkt.Mark}, 0 /* nic id */, netip.Addr{} /* localAddr */, newDstAddr, ProtocolNumber, false /* multicastLoop */)
  		if err != nil {
  			e.stats.ip.OutgoingPacketErrors.Increment()
  			return err // Drop the packet
-@@ -1331,6 +1335,8 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
+@@ -1323,6 +1327,8 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
  				return
  			}
  		}
@@ -800,7 +814,7 @@ index f8e41380..cd4bd3d9 100644
  	}
  
  	// CheckPrerouting can modify the backing storage of the packet, so refresh
-@@ -1339,9 +1345,9 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
+@@ -1331,9 +1337,9 @@ func (e *endpoint) HandlePacket(pkt *stack.PacketBuffer) {
  	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
  }
  
@@ -813,7 +827,7 @@ index f8e41380..cd4bd3d9 100644
  func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum bool) {
  	stats := e.stats.ip
  	stats.PacketsReceived.Increment()
-@@ -1361,11 +1367,14 @@ func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum
+@@ -1353,11 +1359,14 @@ func (e *endpoint) handleLocalPacket(pkt *stack.PacketBuffer, canSkipRXChecksum
  		return
  	}
  	defer hView.Release()
@@ -831,7 +845,7 @@ index f8e41380..cd4bd3d9 100644
  
  	e.handleValidatedPacket(h, pkt, e.nic.Name() /* inNICName */)
  }
-@@ -1574,6 +1583,10 @@ func (e *endpoint) handleValidatedPacket(h header.IPv6, pkt *stack.PacketBuffer,
+@@ -1566,6 +1575,10 @@ func (e *endpoint) handleValidatedPacket(h header.IPv6, pkt *stack.PacketBuffer,
  		e.deliverPacketLocally(h, pkt, inNICName)
  	} else if owner := e.ownerOfOtherNICAddress(dstAddr); owner != nil {
  		e.deliverForOtherNIC(h, pkt)
@@ -1188,10 +1202,10 @@ index 00000000..e0a1de10
 +	}
 +}
 diff --git a/pkg/tcpip/stack/nic.go b/pkg/tcpip/stack/nic.go
-index 75ea9b7e..cef3db21 100644
+index 9acd6078..2a4398f3 100644
 --- a/pkg/tcpip/stack/nic.go
 +++ b/pkg/tcpip/stack/nic.go
-@@ -594,14 +594,17 @@ func (n *nic) getAddress(protocol tcpip.NetworkProtocolNumber, dst tcpip.Address
+@@ -599,14 +599,17 @@ func (n *nic) getAddress(protocol tcpip.NetworkProtocolNumber, dst netip.Addr) A
  	return n.getAddressOrCreateTemp(protocol, dst, CanBePrimaryEndpoint, promiscuous)
  }
  
@@ -1199,7 +1213,7 @@ index 75ea9b7e..cef3db21 100644
 +// the address one of the host: the stack creates one for the source address of
 +// a transparent socket, and Linux still routes packets to that address away
 +// from the host.
- func (n *nic) hasAddress(protocol tcpip.NetworkProtocolNumber, addr tcpip.Address) bool {
+ func (n *nic) hasAddress(protocol tcpip.NetworkProtocolNumber, addr netip.Addr) bool {
 -	ep := n.getAddressOrCreateTempInner(protocol, addr, false, NeverPrimaryEndpoint)
 -	if ep != nil {
 -		ep.DecRef()
@@ -1216,7 +1230,7 @@ index 75ea9b7e..cef3db21 100644
  
  // findEndpoint finds the endpoint, if any, with the given address.
 diff --git a/pkg/tcpip/stack/route_xplat.go b/pkg/tcpip/stack/route_xplat.go
-index 5052b141..04d18595 100644
+index 7592a099..9e142adb 100644
 --- a/pkg/tcpip/stack/route_xplat.go
 +++ b/pkg/tcpip/stack/route_xplat.go
 @@ -81,8 +81,15 @@ func (s *Stack) weakHostRouteRLocked(flow RouteFlow, pinned *nic, localAddr, rem
@@ -1237,10 +1251,10 @@ index 5052b141..04d18595 100644
  	}
  	route := s.findRouteWithLocalAddrFromAnyInterfaceRLocked(outgoing, localAddr, remoteAddr, r.SourceHint, r.Gateway, netProto, multicastLoop, r.MTU)
 diff --git a/pkg/tcpip/stack/stack.go b/pkg/tcpip/stack/stack.go
-index 0c3b22d8..92c9b11e 100644
+index b5f5d9a2..2a4359f3 100644
 --- a/pkg/tcpip/stack/stack.go
 +++ b/pkg/tcpip/stack/stack.go
-@@ -1864,6 +1864,9 @@ func (s *Stack) FindRouteFlow(flow RouteFlow, id tcpip.NICID, localAddr, remoteA
+@@ -1885,6 +1885,9 @@ func (s *Stack) FindRouteFlow(flow RouteFlow, id tcpip.NICID, localAddr, remoteA
  			if !ok || !nic.Enabled() {
  				continue
  			}
@@ -1300,7 +1314,7 @@ index 9b914e92..17e76b41 100644
 +	return c
  }
 diff --git a/pkg/tcpip/tcpip_state_autogen.go b/pkg/tcpip/tcpip_state_autogen.go
-index 318054fe..1446f523 100644
+index 3a8199ea..c222bc4a 100644
 --- a/pkg/tcpip/tcpip_state_autogen.go
 +++ b/pkg/tcpip/tcpip_state_autogen.go
 @@ -1100,6 +1100,7 @@ func (so *SocketOptions) StateFields() []string {
@@ -1332,13 +1346,13 @@ index 318054fe..1446f523 100644
  
  func (l *LocalSockError) StateTypeName() string {
 diff --git a/pkg/tcpip/transport/internal/network/endpoint.go b/pkg/tcpip/transport/internal/network/endpoint.go
-index 3830140d..088e9c4e 100644
+index 59394915..ef16eb9f 100644
 --- a/pkg/tcpip/transport/internal/network/endpoint.go
 +++ b/pkg/tcpip/transport/internal/network/endpoint.go
-@@ -797,8 +797,11 @@ func (e *Endpoint) BindAndThen(addr tcpip.FullAddress, f func(tcpip.NetworkProto
+@@ -811,8 +811,11 @@ func (e *Endpoint) BindAndThen(addr tcpip.FullAddress, f func(tcpip.NetworkProto
  
  	nicID := addr.NIC
- 	if addr.Addr.BitLen() != 0 && !e.isBroadcastOrMulticast(addr.NIC, netProto, addr.Addr) {
+ 	if addr.Addr.IsValid() && !e.isBroadcastOrMulticast(addr.NIC, netProto, addr.Addr) {
 -		nicID = e.stack.CheckLocalAddress(nicID, netProto, addr.Addr)
 -		if nicID == 0 {
 +		if local := e.stack.CheckLocalAddress(nicID, netProto, addr.Addr); local != 0 {
@@ -1350,12 +1364,12 @@ index 3830140d..088e9c4e 100644
  		}
  	}
 diff --git a/pkg/tcpip/transport/tcp/endpoint.go b/pkg/tcpip/transport/tcp/endpoint.go
-index 1850822c..c80ff27e 100644
+index e7d48a92..8aef520b 100644
 --- a/pkg/tcpip/transport/tcp/endpoint.go
 +++ b/pkg/tcpip/transport/tcp/endpoint.go
-@@ -2955,7 +2955,9 @@ func (e *Endpoint) bindLocked(addr tcpip.FullAddress) (err tcpip.Error) {
+@@ -2969,7 +2969,9 @@ func (e *Endpoint) bindLocked(addr tcpip.FullAddress) (err tcpip.Error) {
  	// local addresses.
- 	if addr.Addr.Len() != 0 {
+ 	if addr.Addr.IsValid() {
  		nic = e.stack.CheckLocalAddress(addr.NIC, netProto, addr.Addr)
 -		if nic == 0 {
 +		// A transparent socket may bind to an address of another host, as
@@ -1363,7 +1377,7 @@ index 1850822c..c80ff27e 100644
 +		if nic == 0 && !e.ops.GetTransparent() {
  			return &tcpip.ErrBadLocalAddress{}
  		}
- 		e.TransportEndpointInfo.ID.LocalAddress = addr.Addr
+ 		e.TransportEndpointInfo.ID.Local = netip.AddrPortFrom(addr.Addr, e.TransportEndpointInfo.ID.Local.Port())
 diff --git a/pkg/tcpip/transport/tcp/transparent_xplat_test.go b/pkg/tcpip/transport/tcp/transparent_xplat_test.go
 new file mode 100644
 index 00000000..1a8cba28
@@ -1419,10 +1433,10 @@ index 00000000..1a8cba28
 +}
 diff --git a/pkg/tcpip/transport/udp/transparent_xplat_test.go b/pkg/tcpip/transport/udp/transparent_xplat_test.go
 new file mode 100644
-index 00000000..48de90ab
+index 00000000..9af6a423
 --- /dev/null
 +++ b/pkg/tcpip/transport/udp/transparent_xplat_test.go
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +// Copyright 2026 The gVisor Authors.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -1440,6 +1454,7 @@ index 00000000..48de90ab
 +package udp_test
 +
 +import (
++	"net/netip"
 +	"testing"
 +
 +	"z.gfire.dev/gvx/pkg/tcpip"
@@ -1459,7 +1474,7 @@ index 00000000..48de90ab
 +	if err := s.CreateNIC(1, loopback.New()); err != nil {
 +		t.Fatalf("CreateNIC: %s", err)
 +	}
-+	local := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddrFrom4([4]byte{127, 0, 0, 1}).WithPrefix()}
++	local := tcpip.ProtocolAddress{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 32)}
 +	if err := s.AddProtocolAddress(1, local, stack.AddressProperties{}); err != nil {
 +		t.Fatalf("AddProtocolAddress: %s", err)
 +	}
@@ -1482,5 +1497,5 @@ index 00000000..48de90ab
 +	}
 +}
 -- 
-2.43.0
+2.54.0 (Apple Git-157)
 

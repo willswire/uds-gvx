@@ -1,8 +1,8 @@
-From b06da401f9753aa056bf782324d454cb73432ce2 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 8 Dec 2026 12:20:41 +0000
-Subject: [PATCH] fix(tcp): find the original destination of IPv4 connections
- on dual-stack sockets
+Subject: [PATCH 3/3] fix(tcp): find the original destination of IPv4
+ connections on dual-stack sockets
 
 An IPv4 connection accepted on a dual-stack IPv6 listener keeps the
 listener's NetProto (IPv6), while its endpoint ID holds the IPv4
@@ -24,10 +24,10 @@ Claude-Session: https://claude.ai/code/session_014mmKQLWAL7gXP3FhdMdNCD
  2 files changed, 88 insertions(+), 2 deletions(-)
 
 diff --git a/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go b/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
-index 3e98b656..b7a7f76b 100644
+index dd14fb0a..ad831f7d 100644
 --- a/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
 +++ b/pkg/sentry/socket/netfilter/ambient_inbound_xplat_test.go
-@@ -22,6 +22,7 @@ import (
+@@ -23,6 +23,7 @@ import (
  	"z.gfire.dev/gvx/pkg/tcpip/link/channel"
  	"z.gfire.dev/gvx/pkg/tcpip/link/loopback"
  	"z.gfire.dev/gvx/pkg/tcpip/network/ipv4"
@@ -35,7 +35,7 @@ index 3e98b656..b7a7f76b 100644
  	"z.gfire.dev/gvx/pkg/tcpip/stack"
  	"z.gfire.dev/gvx/pkg/tcpip/transport/tcp"
  	"z.gfire.dev/gvx/pkg/waiter"
-@@ -57,7 +58,7 @@ var (
+@@ -58,7 +59,7 @@ var (
  func newAmbientPodStack(t *testing.T, withLocalRoute bool) (*stack.Stack, *channel.Endpoint) {
  	t.Helper()
  	s := stack.New(stack.Options{
@@ -44,7 +44,7 @@ index 3e98b656..b7a7f76b 100644
  		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol},
  		HandleLocal:        true,
  	})
-@@ -244,3 +245,82 @@ func TestLoopedPacketKeepsItsConnection(t *testing.T) {
+@@ -258,3 +259,82 @@ func TestLoopedPacketKeepsItsConnection(t *testing.T) {
  		t.Errorf("GetRemoteAddress = (%+v, %v), want %s:%d", got, err, service, servicePort)
  	}
  }
@@ -128,10 +128,10 @@ index 3e98b656..b7a7f76b 100644
 +	}
 +}
 diff --git a/pkg/tcpip/transport/tcp/endpoint.go b/pkg/tcpip/transport/tcp/endpoint.go
-index c80ff27e..d346aa52 100644
+index 8aef520b..13c9e7c4 100644
 --- a/pkg/tcpip/transport/tcp/endpoint.go
 +++ b/pkg/tcpip/transport/tcp/endpoint.go
-@@ -2346,7 +2346,13 @@ func (e *Endpoint) GetSockOpt(opt tcpip.GettableSocketOption) tcpip.Error {
+@@ -2359,7 +2359,13 @@ func (e *Endpoint) GetSockOpt(opt tcpip.GettableSocketOption) tcpip.Error {
  	case *tcpip.OriginalDestinationOption:
  		e.LockUser()
  		ipt := e.stack.IPTables()
@@ -147,5 +147,5 @@ index c80ff27e..d346aa52 100644
  		if err != nil {
  			return err
 -- 
-2.43.0
+2.54.0 (Apple Git-157)
 
