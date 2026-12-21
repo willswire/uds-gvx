@@ -1,0 +1,64 @@
+# Copyright 2026 Defense Unicorns
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Defense-Unicorns-Commercial
+
+name: Publish UDS Capability
+
+on:
+  workflow_call:
+
+jobs:
+  run-build-test:
+    uses: ./.github/workflows/build-test.yaml
+    permissions:
+      id-token: write
+      contents: read
+
+  publish-uds-package:
+    needs: [run-build-test]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        architecture:
+          - arm64
+          - amd64
+
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install UDS CLI
+        uses: defenseunicorns/setup-uds@d6add59d4c2ca789ed7c92741e91bd340b4e950b # v1.0.2
+        with:
+          # renovate: datasource=github-tags depName=defenseunicorns/uds-cli versioning=semver
+          version: v0.42.0
+
+      - name: Environment setup
+        run: |
+          echo "MARU_AUTH=\"{\"raw.githubusercontent.com\": \"${{ secrets.GITHUB_TOKEN }}\"}\"" >> "$GITHUB_ENV"
+          uds run actions:setup-environment \
+          --set GH_TOKEN="${{ secrets.GITHUB_TOKEN }}"
+        shell: bash
+
+      - name: Download Package Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-${{ matrix.architecture }}
+          path: ./package
+
+      - name: Sign, verify, and publish the package
+        shell: bash
+        run: |
+          # release-please.yaml calls this workflow from main, so main is the signing identity.
+          signing_identity_regex='^https://github\.com/willswire/uds-gvx/\.github/workflows/publish\.yaml@refs/heads/main$'
+          package=$(echo ./package/zarf-package-uds-gvx-${{ matrix.architecture }}-*.tar.zst)
+
+          uds zarf package sign "${package}" --keyless --confirm
+          test -f "${package}"
+          uds zarf package verify "${package}" \
+            --certificate-identity-regexp "${signing_identity_regex}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+          uds zarf package publish "${package}" oci://ghcr.io/willswire/packages

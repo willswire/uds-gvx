@@ -1,3 +1,9 @@
-zarf-package-*.tar.zst
-.uds-gvx-images/
-uds-bundle-*.tar.zst
+.cache/
+.idea/
+build/
+.DS_Store
+*.tar.zst
+zarf-sbom
+tmp/
+zarf-config.yaml
+*.tar

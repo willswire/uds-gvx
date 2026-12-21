@@ -1,0 +1,194 @@
+# Copyright 2026 Defense Unicorns
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Defense-Unicorns-Commercial
+
+includes:
+  - actions: https://raw.githubusercontent.com/defenseunicorns/uds-common/refs/tags/v1.34.1/tasks/actions.yaml
+  - lint: https://raw.githubusercontent.com/defenseunicorns/uds-common/refs/tags/v1.34.1/tasks/lint.yaml
+
+variables:
+  - name: ARCH
+    default: ${UDS_ARCH}
+  - name: GVX_REPO
+    default: https://github.com/willswire/gvx
+  - name: GVX_REF
+    # The head of the uds-gvx branch: gvx v0.41.10052026121400 plus the fixes in
+    # docs/RUNGVX.md. A commit, so a push to the branch cannot change what this builds.
+    default: ed182428f8b0dda2c8c6a6535ddb9d28139adbae
+  - name: RUNGVX_PATH
+    description: Where build-rungvx installs rungvx (default ~/.local/bin/rungvx)
+    default: ""
+  - name: INGRESS_ADDR
+    description: Host address for ingress (default 127.0.0.1, or 0.0.0.0 on macOS; see docs/PORTS.md)
+    default: ""
+  - name: GVX_CPUS
+    description: CPUs for the sandbox; no more than the host has
+    default: "4"
+  - name: GVX_MEMORY
+    description: Memory for the sandbox
+    default: 12g
+  - name: K3S_EXTRA_ARGS
+    default: ""
+  - name: NGINX_EXTRA_PORTS
+    default: "[]"
+
+tasks:
+  - name: default
+    description: Runs a full build, deploy, and test of the package
+    actions:
+      - task: build
+      - task: deploy
+      - task: validate
+
+  - name: build-rungvx
+    description: Build rungvx with the fixes uds-gvx needs, from the uds-gvx branch of the gvx fork
+    actions:
+      - description: Build and install rungvx
+        cmd: |
+          set -eu
+          out="${RUNGVX_PATH:-$HOME/.local/bin/rungvx}"
+          mkdir -p "$(dirname "$out")"
+          src=$(mktemp -d "${TMPDIR:-/tmp}/gvx.XXXXXX")
+          trap 'rm -rf "$src"' EXIT
+          git -C "$src" init -q
+          git -C "$src" fetch -q --depth 1 "${GVX_REPO}" "${GVX_REF}"
+          git -C "$src" checkout -q FETCH_HEAD
+          # gvx's reproducible build downloads the Go toolchain it pins.
+          (cd "$src" && ./scripts/repro-build.sh "$out" ./cmd/rungvx)
+          # macOS runs the sandbox on Hypervisor.framework, which needs this entitlement.
+          if [ "$(uname -s)" = Darwin ]; then
+            codesign --sign - --entitlements "$src/entitlements.plist" --force "$out"
+          fi
+          "$out" --version
+          echo "installed $out"
+
+  - name: build
+    description: Build uds-gvx
+    actions:
+      - description: Build UDS gvx package
+        cmd: uds zarf package create -a "${ARCH}" --confirm --skip-sbom
+
+  - name: deploy
+    description: Deploy uds-gvx package
+    actions:
+      - description: Deploy UDS gvx package
+        cmd: |
+          set -eu
+          addr="${INGRESS_ADDR}"
+          if [ -z "$addr" ]; then
+            # macOS lets a non-root user bind ports 80 and 443 only on 0.0.0.0.
+            if [ "$(uname -s)" = Darwin ]; then addr=0.0.0.0; else addr=127.0.0.1; fi
+          fi
+          echo "ingress on ${addr}:80 and ${addr}:443"
+          uds zarf package deploy zarf-package-uds-gvx-"${ARCH}"-*.tar.zst \
+            --set-variables INGRESS_ADDR="${addr}" \
+            --set-variables GVX_CPUS="${GVX_CPUS}" \
+            --set-variables GVX_MEMORY="${GVX_MEMORY}" \
+            --set-variables K3S_EXTRA_ARGS="${K3S_EXTRA_ARGS}" \
+            --set-variables NGINX_EXTRA_PORTS="${NGINX_EXTRA_PORTS}" \
+            --confirm
+
+  - name: publish
+    description: Publish the built package, unsigned (CI publishes signed releases)
+    actions:
+      - description: Publish UDS gvx package
+        cmd: uds zarf package publish zarf-package-uds-gvx-"${ARCH}"-*.tar.zst oci://ghcr.io/willswire/packages
+
+  - name: validate
+    actions:
+      - task: validate-coredns
+      - task: validate-metallb
+      - task: validate-rwx
+      - cmd: uds zarf tools download-init
+        description: Download the zarf init package
+      - task: validate-zarf-init
+
+  - name: validate-metallb
+    actions:
+      - description: Validate metallb-controller is up
+        wait:
+          cluster:
+            kind: Pod
+            name: app.kubernetes.io/component=controller
+            namespace: kube-system
+            condition: Ready
+      - description: Validate metallb-speaker is up
+        wait:
+          cluster:
+            kind: Pod
+            name: app.kubernetes.io/component=speaker
+            namespace: kube-system
+            condition: Ready
+      - description: Validate MetalLB admission webhooks are fail closed
+        cmd: |
+          set -eu
+          policies=$(./uds zarf tools kubectl get validatingwebhookconfiguration metallb-webhook-configuration -o=jsonpath='{range .webhooks[*]}{.failurePolicy}{"\n"}{end}')
+          if [ -z "${policies}" ]; then
+            echo "MetalLB admission webhook configuration has no failure policies"
+            exit 1
+          fi
+          for policy in ${policies}; do
+            if [ "${policy}" != "Fail" ]; then
+              echo "MetalLB admission webhook has unexpected failure policy: ${policy}"
+              exit 1
+            fi
+          done
+
+  - name: validate-coredns
+    actions:
+      - description: Validate coredns is up
+        wait:
+          cluster:
+            kind: Pod
+            name: k8s-app=kube-dns
+            namespace: kube-system
+            condition: Ready
+      - description: Validate coredns is resolving *.uds.dev internally
+        cmd: |
+          set -e
+          # renovate: datasource=docker depName=quay.io/nginx/nginx-unprivileged versioning=docker
+          FOO_IP=$(./uds zarf tools kubectl run test --image=quay.io/nginx/nginx-unprivileged:1.31.10-alpine -q --restart=Never --rm -i -- sh -c "getent hosts foo.uds.dev | awk '{print \$1}'")
+          if [ "${FOO_IP}" != "127.0.0.1" ]; then
+            echo "CoreDNS is resolving foo.uds.dev to the gateway"
+          else
+            echo "CoreDNS patch failed, foo.uds.dev is resolving to 127.0.0.1"
+            exit 1
+          fi
+
+  - name: validate-rwx
+    actions:
+      - description: Validate a ReadWriteMany local-path volume is shared between pods
+        cmd: |
+          set -eu
+          k() { ./uds zarf tools kubectl "$@"; }
+          # The label stops the Zarf agent, once zarf init has run, from moving the image to its registry.
+          echo 'apiVersion: v1
+          kind: List
+          items:
+            - {apiVersion: v1, kind: Namespace, metadata: {name: uds-gvx-rwx, labels: {zarf.dev/agent: ignore}}}
+            - apiVersion: v1
+              kind: PersistentVolumeClaim
+              metadata: {name: shared, namespace: uds-gvx-rwx}
+              spec: {accessModes: [ReadWriteMany], storageClassName: local-path, resources: {requests: {storage: 10Mi}}}
+            - apiVersion: v1
+              kind: Pod
+              metadata: {name: writer, namespace: uds-gvx-rwx}
+              spec:
+                containers: [{name: c, image: public.ecr.aws/docker/library/alpine:3.20, command: [sh, -c, "echo shared > /data/f && sleep 3600"], volumeMounts: [{name: d, mountPath: /data}], readinessProbe: {exec: {command: [test, -f, /data/f]}, periodSeconds: 2}}]
+                volumes: [{name: d, persistentVolumeClaim: {claimName: shared}}]
+            - apiVersion: v1
+              kind: Pod
+              metadata: {name: reader, namespace: uds-gvx-rwx}
+              spec:
+                containers: [{name: c, image: public.ecr.aws/docker/library/alpine:3.20, command: [sleep, "3600"], volumeMounts: [{name: d, mountPath: /data}]}]
+                volumes: [{name: d, persistentVolumeClaim: {claimName: shared}}]' | k apply -f - >/dev/null
+          k wait -n uds-gvx-rwx --for=condition=Ready pod/writer pod/reader --timeout=180s
+          k exec -n uds-gvx-rwx reader -- cat /data/f | grep -qx shared
+          k delete namespace uds-gvx-rwx --timeout=120s >/dev/null
+          echo "local-path RWX volume is shared between pods"
+
+  - name: validate-zarf-init
+    actions:
+      - description: Validate zarf init
+        cmd: |
+          set -e
+          uds zarf init --confirm

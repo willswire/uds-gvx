@@ -1,0 +1,50 @@
+{
+  "extends": [
+    "github>defenseunicorns/uds-common//config/renovate.json5",
+    ":semanticCommits",
+    ":semanticPrefixFixDepsChoreOthers",
+    "replacements:all",
+    "workarounds:all"
+  ],
+  "branchConcurrentLimit": 0,
+  "prConcurrentLimit": 0,
+  "prHourlyLimit": 0,
+  "packageRules": [
+    {
+      "matchFileNames": [
+        ".github/workflows/**",
+        ".github/actions/**",
+        "tasks.yaml"
+      ],
+      "groupName": "support-deps",
+      "commitMessageTopic": "support-deps",
+      "matchPackageNames": [
+        "!ghcr.io/defenseunicorns/uds-k3d/k3s"
+      ]
+    },
+    {
+      "matchFileNames": [
+        "chart/**",
+        "zarf.yaml",
+        "values/*.yaml"
+      ],
+      "groupName": "dev-stack",
+      "commitMessageTopic": "dev-stack",
+      "matchPackageNames": [
+        "!ghcr.io/defenseunicorns/uds-k3d/k3s",
+        "!defenseunicorns/uds-common"
+      ]
+    },
+    {
+      "matchPackageNames": ["ghcr.io/defenseunicorns/uds-k3d/k3s"],
+      "groupName": "k3s",
+      "commitMessageTopic": "k3s",
+      "prBodyNotes": ["Update `K3S_VERSION` and the two image shasums in the create-cluster component of `zarf.yaml` to match."]
+    },
+    {
+      "matchPackageNames": ["ghcr.io/defenseunicorns/uds-k3d/k3s"],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)[+-]k3s(?<build>\\d+)$",
+      "allowedVersions": "/^v{{major}}\\.{{minor}}\\.\\d+[-+]k3s\\d+$/"
+    }
+  ]
+}
