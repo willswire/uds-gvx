@@ -1,0 +1,25 @@
+# Copyright 2026 Defense Unicorns
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Defense-Unicorns-Commercial
+
+controller:
+  image:
+    repository: quay.io/metallb/controller
+    # renovate: datasource=docker depName=quay.io/metallb/controller
+    tag: v0.16.2
+speaker:
+  image:
+    repository: quay.io/metallb/speaker
+    # renovate: datasource=docker depName=quay.io/metallb/speaker
+    tag: v0.16.2
+# frr-k8s (MetalLB's BGP mode) fails in gvx: its zebra daemon binds netlink
+# multicast groups gvx does not offer ("Can't bind netlink-listen socket to
+# group 0x800404e0: Not supported"). A local cluster uses MetalLB in L2 mode
+# only, so it does not need frr-k8s.
+frrk8s:
+  enabled: false
+
+crds:
+  # Allow MetalLB and the dev-stack charts to deploy before the admission
+  # service is ready. The package action switches the webhook back to Fail
+  # after the dev-stack resources are applied.
+  validationFailurePolicy: Ignore

@@ -1,8 +1,0 @@
-# gvx overlay for the MetalLB chart that uds-k3d's uds-dev-stack installs.
-#
-# frr-k8s (MetalLB's BGP mode) fails on gvx: its zebra daemon needs netlink
-# multicast groups gvx does not offer ("Can't bind netlink-listen socket to
-# group 0x800404e0: Not supported"). A local dev cluster uses MetalLB in L2
-# mode only, so it does not need frr-k8s at all.
-frrk8s:
-  enabled: false
