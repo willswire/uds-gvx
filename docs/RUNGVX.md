@@ -17,8 +17,8 @@ The branch is gvx v0.41.10052026121400 plus three commits. Their fixes are repor
 | `IP_TRANSPARENT` sockets | gVisor [#18801](https://github.com/gvisor/gvisor/issues/18801), fix in [#18804](https://github.com/gvisor/gvisor/pull/18804) |
 | `PREROUTING` and the packet mark for traffic through `lo` | gVisor [#18802](https://github.com/gvisor/gvisor/issues/18802), fix in [#18805](https://github.com/gvisor/gvisor/pull/18805) |
 | `SO_ORIGINAL_DST` on dual-stack sockets | gVisor [#18803](https://github.com/gvisor/gvisor/issues/18803), fix in [#18806](https://github.com/gvisor/gvisor/pull/18806) |
-| Routes of type `local` | gvx, not filed yet |
-| `::1` on `lo` | gvx, not filed yet |
+| Routes of type `local` | gvx [#565](https://github.com/gfire-sigs/gvx/issues/565), fix in [#567](https://github.com/gfire-sigs/gvx/pull/567) |
+| `::1` on `lo` | gvx [#566](https://github.com/gfire-sigs/gvx/issues/566), fix in [#568](https://github.com/gfire-sigs/gvx/pull/568) |
 
 The `owner` match in `POSTROUTING` ([#18288](https://github.com/gvisor/gvisor/issues/18288)) was fixed in gVisor by [#18353](https://github.com/gvisor/gvisor/pull/18353) and is in gvx since v0.41.10052026121400.
 
