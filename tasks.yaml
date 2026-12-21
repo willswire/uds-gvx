@@ -11,9 +11,9 @@ variables:
   - name: GVX_REPO
     default: https://github.com/willswire/gvx
   - name: GVX_REF
-    # The uds-gvx branch: gvx v0.41.10052026121400 plus the fixes in docs/RUNGVX.md.
-    # Pin a commit, so a push to the branch cannot change what this builds.
-    default: uds-gvx
+    # The head of the uds-gvx branch: gvx v0.41.10052026121400 plus the fixes in
+    # docs/RUNGVX.md. A commit, so a push to the branch cannot change what this builds.
+    default: ed182428f8b0dda2c8c6a6535ddb9d28139adbae
   - name: RUNGVX_PATH
     description: Where build-rungvx installs rungvx (default ~/.local/bin/rungvx)
     default: ""
