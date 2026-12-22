@@ -10,7 +10,7 @@ It fetches the pinned commit, builds with gvx's reproducible build script (which
 
 ## The fixes, and where they stand upstream
 
-The branch is gvx v0.41.10052026121400 plus three commits. Their fixes are reported upstream:
+The branch is gvx v0.42.10012026121400 plus five commits, one per fix, each as it stands in review upstream:
 
 | Fix | Upstream |
 | :--- | :--- |
