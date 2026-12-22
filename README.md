@@ -11,9 +11,10 @@ It is experimental. See [Compatibility](#compatibility).
 
 | Host | Status |
 | :--- | :--- |
-| macOS on Apple Silicon (`arm64`, gvx's `hvf` backend) | Tested by hand, with UDS Core |
-| Linux `amd64` | Tested in CI on every pull request (GitHub's `ubuntu-latest` runners) |
-| Linux `arm64`, macOS on Intel | Untested |
+| Linux `amd64` | `rungvx` built, and the package deployed and validated, in CI on every pull request |
+| Linux `arm64` | `rungvx` built in CI on every pull request; deploy untested (GitHub's arm64 runners have no KVM) |
+| macOS on Apple Silicon (`arm64`, gvx's `hvf` backend) | `rungvx` built in CI on every pull request; deploy tested by hand, with UDS Core (GitHub's macOS runners have no Hypervisor.framework) |
+| macOS on Intel | Untested |
 | Windows | Not supported: the package's actions are POSIX shell |
 
 The sandbox takes 4 CPUs and 12 GB of memory by default (`GVX_CPUS`, `GVX_MEMORY`). `GVX_CPUS` can't be more than the host has.
