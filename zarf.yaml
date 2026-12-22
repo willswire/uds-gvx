@@ -10,7 +10,7 @@ metadata:
   url: https://github.com/willswire/uds-gvx
   yolo: true
   # x-release-please-start-version
-  version: 0.1.0
+  version: 0.1.1
   # x-release-please-end
 
 variables:
@@ -239,7 +239,7 @@ components:
         namespace: kube-system
         localPath: chart
         # x-release-please-start-version
-        version: 0.1.0
+        version: 0.1.1
         # x-release-please-end
         valuesFiles:
           - values/dev-stack-values.yaml

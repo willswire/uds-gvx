@@ -29,7 +29,7 @@ To deploy the published package:
 
 <!-- x-release-please-start-version -->
 
-`uds zarf package deploy oci://ghcr.io/willswire/packages/uds-gvx:0.1.0 --confirm`
+`uds zarf package deploy oci://ghcr.io/willswire/packages/uds-gvx:0.1.1 --confirm`
 
 <!-- x-release-please-end -->
 
