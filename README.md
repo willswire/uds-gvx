@@ -36,7 +36,7 @@ To deploy the published package:
 The deploy destroys any cluster of the same name, starts a new one, adds it to your kubeconfig as `gvx-uds`, and makes that the current context.
 
 > [!NOTE]
-> On macOS, ports 80 and 443 need `--set-variables INGRESS_ADDR=0.0.0.0`, which also exposes the cluster's gateways on your network. See [docs/PORTS.md](docs/PORTS.md).
+> Like uds-k3d, ports 80 and 443 listen on all addresses, so the cluster's gateways are reachable from your network. To keep them on loopback, see [docs/PORTS.md](docs/PORTS.md).
 
 ## Create
 
@@ -72,7 +72,7 @@ UDS Core runs on uds-gvx, Istio ambient included. A bundle and a fast-boot check
 
 ## Additional Info
 
-Deploy-time variables (`--set-variables KEY=value`): `CLUSTER_NAME` (uds), `GVX` (the rungvx binary), `K3S_IMAGE`, `GVX_MEMORY` (12g), `GVX_CPUS` (4), `API_PORT` (6550), `INGRESS_ADDR` (127.0.0.1), `HTTP_PORT` (80), `HTTPS_PORT` (443), `K3S_EXTRA_ARGS`. The dev stack's variables (`DOMAIN`, `ADMIN_DOMAIN`, `NGINX_EXTRA_PORTS`, `COREDNS_OVERRIDES`) work as in uds-k3d.
+Deploy-time variables (`--set-variables KEY=value`): `CLUSTER_NAME` (uds), `GVX` (the rungvx binary), `K3S_IMAGE`, `GVX_MEMORY` (12g), `GVX_CPUS` (4), `API_PORT` (6550), `INGRESS_ADDR` (0.0.0.0), `HTTP_PORT` (80), `HTTPS_PORT` (443), `K3S_EXTRA_ARGS`. The dev stack's variables (`DOMAIN`, `ADMIN_DOMAIN`, `NGINX_EXTRA_PORTS`, `COREDNS_OVERRIDES`) work as in uds-k3d.
 
 ### Additional Details and Documentation
 

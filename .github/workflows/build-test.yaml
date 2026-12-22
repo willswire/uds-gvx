@@ -99,7 +99,10 @@ jobs:
 
       - name: Deploy the uds-gvx package
         # Runners have 2 or 4 CPUs, depending on the repository's visibility.
-        run: uds run deploy --set ARCH=amd64 --set GVX_CPUS="$(nproc)" --no-progress
+        # The runner already listens on port 443, so ingress stays on loopback.
+        run: |
+          sudo ss -ltnpH 'sport = :443 or sport = :80' || true
+          uds run deploy --set ARCH=amd64 --set GVX_CPUS="$(nproc)" --set INGRESS_ADDR=127.0.0.1 --no-progress
 
       - name: Validate uds-gvx package
         run: uds run validate --no-progress

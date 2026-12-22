@@ -40,8 +40,8 @@ variables:
     default: "6550"
 
   - name: INGRESS_ADDR
-    description: Host address for HTTP and HTTPS ingress; see docs/PORTS.md before using 0.0.0.0
-    default: 127.0.0.1
+    description: Host address for HTTP and HTTPS ingress (all addresses by default; see docs/PORTS.md)
+    default: 0.0.0.0
 
   - name: HTTP_PORT
     description: Host port for HTTP ingress (on INGRESS_ADDR)
