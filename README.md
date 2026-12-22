@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > This package should only be used for development and testing purposes. It is not intended for production use and all data is overwritten when the package is re-deployed.
 
-This zarf package is [uds-k3d](https://github.com/defenseunicorns/uds-k3d) without Docker or a VM: k3s runs in a [gvx](https://github.com/gfire-sigs/gvx) sandbox, a gVisor derivative, instead of a k3d container. On top of k3s it installs uds-k3d's dev stack: MetalLB, NGINX on ports 80 and 443, CoreDNS rewrites for `*.uds.dev`, local-path RWX storage, and MinIO.
+This zarf package is [uds-k3d](https://github.com/defenseunicorns/uds-k3d) without Docker or a Linux VM: k3s runs in a [gvx](https://github.com/gfire-sigs/gvx) sandbox, a gVisor derivative, instead of a k3d container. gVisor's kernel runs in user space and nothing boots; gvx uses the host's hypervisor (Hypervisor.framework on macOS, KVM on Linux where available) only to isolate the sandbox. On top of k3s it installs uds-k3d's dev stack: MetalLB, NGINX on ports 80 and 443, CoreDNS rewrites for `*.uds.dev`, local-path RWX storage, and MinIO.
 
 It is experimental. See [Compatibility](#compatibility).
 
