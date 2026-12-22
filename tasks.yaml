@@ -18,8 +18,8 @@ variables:
     description: Where build-rungvx installs rungvx (default ~/.local/bin/rungvx)
     default: ""
   - name: INGRESS_ADDR
-    description: Host address for ingress (default 127.0.0.1, or 0.0.0.0 on macOS; see docs/PORTS.md)
-    default: ""
+    description: Host address for ingress (all addresses by default; see docs/PORTS.md)
+    default: 0.0.0.0
   - name: GVX_CPUS
     description: CPUs for the sandbox; no more than the host has
     default: "4"
@@ -72,15 +72,8 @@ tasks:
     actions:
       - description: Deploy UDS gvx package
         cmd: |
-          set -eu
-          addr="${INGRESS_ADDR}"
-          if [ -z "$addr" ]; then
-            # macOS lets a non-root user bind ports 80 and 443 only on 0.0.0.0.
-            if [ "$(uname -s)" = Darwin ]; then addr=0.0.0.0; else addr=127.0.0.1; fi
-          fi
-          echo "ingress on ${addr}:80 and ${addr}:443"
           uds zarf package deploy zarf-package-uds-gvx-"${ARCH}"-*.tar.zst \
-            --set-variables INGRESS_ADDR="${addr}" \
+            --set-variables INGRESS_ADDR="${INGRESS_ADDR}" \
             --set-variables GVX_CPUS="${GVX_CPUS}" \
             --set-variables GVX_MEMORY="${GVX_MEMORY}" \
             --set-variables K3S_EXTRA_ARGS="${K3S_EXTRA_ARGS}" \
