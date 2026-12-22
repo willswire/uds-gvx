@@ -6,7 +6,7 @@
 kind: ZarfPackageConfig
 metadata:
   name: uds-gvx
-  description: "UDS gvx Cluster Setup: k3s in a gvx sandbox, no VM and no Docker. WARNING: This will destroy the cluster if it already exists."
+  description: "UDS gvx Cluster Setup: k3s in a gvx sandbox, no Linux VM and no Docker. WARNING: This will destroy the cluster if it already exists."
   url: https://github.com/willswire/uds-gvx
   yolo: true
   # x-release-please-start-version
